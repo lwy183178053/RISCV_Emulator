@@ -148,6 +148,14 @@ go run . vms/ubuntu images/jammy-live-server-riscv64.raw
 
 单独启动时系统盘通常从 `vdb` 变为 `vda`。Ubuntu 使用 UUID 查找根分区，所以不依赖盘符。每次启动由引导程序读取盘上的内核和 initrd，不用在 Windows 里另存一份 Linux 内核。
 
+### 从空白盘到首次登录
+
+在这台 i5-14600KF 上，用 Go 模拟器、1 核 1 线程和 4 GiB RAM 做了一次离线安装。官方安装器从额外的只读 NoCloud 盘取得自动应答，向全新 16 GiB 硬盘安装最小系统。从上电到安装结束并关机约 6 小时 4 分钟。手动安装时按屏幕提示操作即可，无需应答盘。
+
+移除安装镜像和应答盘，仅接入系统盘，在 GRUB 按 Enter。从上电到第一次看到 `login:` 约 14 分 15 秒。登录后确认是 `riscv64` 的 Ubuntu 22.04.5，内核为 `6.8.0-41-generic`。首次初始化结束后，`systemctl is-system-running` 返回 `running`，`systemctl --failed` 显示 0 个失败单元。
+
+这次在安装器已报告完成、开始关机后看到 `Failed unmounting /cdrom` 和 loop 设备仍忙的提示。随后出现 `Power down`，新盘能独立启动。遇到同样提示时，先等关机结束，再用 `lsblk -f` 检查新盘上的 EFI 分区和根分区。
+
 ## 更新内核
 
 离线时，可以在宿主机用[更新盘脚本](../tools/prepare-kernel.sh)从 Ubuntu 的 jammy-updates 仓库下载配套的 RISC-V 内核和模块。脚本使用临时 APT 配置和 Ubuntu 归档密钥，创建一块 256 MiB 的 ext4 数据盘。需要 Ubuntu 的 apt、ubuntu-keyring、ca-certificates 及 e2fsprogs。
