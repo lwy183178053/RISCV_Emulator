@@ -1,58 +1,58 @@
 package cpu
 
 var integerOps = []operation{
-	{"ADDI", 0x0000707F, 0x00000013, immediate(add)},
-	{"ADD", 0xFE00707F, 0x00000033, register(add)},
-	{"SUB", 0xFE00707F, 0x40000033, register(sub)},
-	{"LUI", 0x0000007F, 0x00000037, lui},
-	{"AUIPC", 0x0000007F, 0x00000017, auipc},
-	{"JAL", 0x0000007F, 0x0000006F, jal},
-	{"JALR", 0x0000707F, 0x00000067, jalr},
-	{"BEQ", 0x0000707F, 0x00000063, branch(equal)},
-	{"BNE", 0x0000707F, 0x00001063, branch(unequal)},
-	{"BLT", 0x0000707F, 0x00004063, branch(less)},
-	{"BGE", 0x0000707F, 0x00005063, branch(atLeast)},
-	{"BLTU", 0x0000707F, 0x00006063, branch(lessU)},
-	{"BGEU", 0x0000707F, 0x00007063, branch(atLeastU)},
-	{"LB", 0x0000707F, 0x00000003, load(1, true)},
-	{"LH", 0x0000707F, 0x00001003, load(2, true)},
-	{"LW", 0x0000707F, 0x00002003, load(4, true)},
-	{"LBU", 0x0000707F, 0x00004003, load(1, false)},
-	{"LHU", 0x0000707F, 0x00005003, load(2, false)},
-	{"SB", 0x0000707F, 0x00000023, store(1)},
-	{"SH", 0x0000707F, 0x00001023, store(2)},
-	{"SW", 0x0000707F, 0x00002023, store(4)},
-	{"SLTI", 0x0000707F, 0x00002013, immediate(slt)},
-	{"SLTIU", 0x0000707F, 0x00003013, immediate(sltu)},
-	{"XORI", 0x0000707F, 0x00004013, immediate(xor)},
-	{"ORI", 0x0000707F, 0x00006013, immediate(or)},
-	{"ANDI", 0x0000707F, 0x00007013, immediate(and)},
-	{"SLL", 0xFE00707F, 0x00001033, register(sll)},
-	{"SLT", 0xFE00707F, 0x00002033, register(slt)},
-	{"SLTU", 0xFE00707F, 0x00003033, register(sltu)},
-	{"XOR", 0xFE00707F, 0x00004033, register(xor)},
-	{"SRL", 0xFE00707F, 0x00005033, register(srl)},
-	{"SRA", 0xFE00707F, 0x40005033, register(sra)},
-	{"OR", 0xFE00707F, 0x00006033, register(or)},
-	{"AND", 0xFE00707F, 0x00007033, register(and)},
-	{"FENCE", 0x0000707F, 0x0000000F, fence},
-	{"ECALL", 0xFFFFFFFF, 0x00000073, ecall},
-	{"EBREAK", 0xFFFFFFFF, 0x00100073, ebreak},
-	{"LWU", 0x0000707F, 0x00006003, load(4, false)},
-	{"LD", 0x0000707F, 0x00003003, load(8, true)},
-	{"SD", 0x0000707F, 0x00003023, store(8)},
-	{"SLLI", 0xFC00707F, 0x00001013, immediate(sll)},
-	{"SRLI", 0xFC00707F, 0x00005013, immediate(srl)},
-	{"SRAI", 0xFC00707F, 0x40005013, immediate(sra)},
-	{"ADDIW", 0x0000707F, 0x0000001B, immediate(addw)},
-	{"SLLIW", 0xFE00707F, 0x0000101B, immediate(sllw)},
-	{"SRLIW", 0xFE00707F, 0x0000501B, immediate(srlw)},
-	{"SRAIW", 0xFE00707F, 0x4000501B, immediate(sraw)},
-	{"ADDW", 0xFE00707F, 0x0000003B, register(addw)},
-	{"SUBW", 0xFE00707F, 0x4000003B, register(subw)},
-	{"SLLW", 0xFE00707F, 0x0000103B, register(sllw)},
-	{"SRLW", 0xFE00707F, 0x0000503B, register(srlw)},
-	{"SRAW", 0xFE00707F, 0x4000503B, register(sraw)},
+	{0x0000707F, 0x00000013, immediate(add)},   // ADDI
+	{0xFE00707F, 0x00000033, register(add)},    // ADD
+	{0xFE00707F, 0x40000033, register(sub)},    // SUB
+	{0x0000007F, 0x00000037, lui},              // LUI
+	{0x0000007F, 0x00000017, auipc},            // AUIPC
+	{0x0000007F, 0x0000006F, jal},              // JAL
+	{0x0000707F, 0x00000067, jalr},             // JALR
+	{0x0000707F, 0x00000063, branch(equal)},    // BEQ
+	{0x0000707F, 0x00001063, branch(unequal)},  // BNE
+	{0x0000707F, 0x00004063, branch(less)},     // BLT
+	{0x0000707F, 0x00005063, branch(atLeast)},  // BGE
+	{0x0000707F, 0x00006063, branch(lessU)},    // BLTU
+	{0x0000707F, 0x00007063, branch(atLeastU)}, // BGEU
+	{0x0000707F, 0x00000003, load(1, true)},    // LB
+	{0x0000707F, 0x00001003, load(2, true)},    // LH
+	{0x0000707F, 0x00002003, load(4, true)},    // LW
+	{0x0000707F, 0x00004003, load(1, false)},   // LBU
+	{0x0000707F, 0x00005003, load(2, false)},   // LHU
+	{0x0000707F, 0x00000023, store(1)},         // SB
+	{0x0000707F, 0x00001023, store(2)},         // SH
+	{0x0000707F, 0x00002023, store(4)},         // SW
+	{0x0000707F, 0x00002013, immediate(slt)},   // SLTI
+	{0x0000707F, 0x00003013, immediate(sltu)},  // SLTIU
+	{0x0000707F, 0x00004013, immediate(xor)},   // XORI
+	{0x0000707F, 0x00006013, immediate(or)},    // ORI
+	{0x0000707F, 0x00007013, immediate(and)},   // ANDI
+	{0xFE00707F, 0x00001033, register(sll)},    // SLL
+	{0xFE00707F, 0x00002033, register(slt)},    // SLT
+	{0xFE00707F, 0x00003033, register(sltu)},   // SLTU
+	{0xFE00707F, 0x00004033, register(xor)},    // XOR
+	{0xFE00707F, 0x00005033, register(srl)},    // SRL
+	{0xFE00707F, 0x40005033, register(sra)},    // SRA
+	{0xFE00707F, 0x00006033, register(or)},     // OR
+	{0xFE00707F, 0x00007033, register(and)},    // AND
+	{0x0000707F, 0x0000000F, fence},            // FENCE
+	{0xFFFFFFFF, 0x00000073, ecall},            // ECALL
+	{0xFFFFFFFF, 0x00100073, ebreak},           // EBREAK
+	{0x0000707F, 0x00006003, load(4, false)},   // LWU
+	{0x0000707F, 0x00003003, load(8, true)},    // LD
+	{0x0000707F, 0x00003023, store(8)},         // SD
+	{0xFC00707F, 0x00001013, immediate(sll)},   // SLLI
+	{0xFC00707F, 0x00005013, immediate(srl)},   // SRLI
+	{0xFC00707F, 0x40005013, immediate(sra)},   // SRAI
+	{0x0000707F, 0x0000001B, immediate(addw)},  // ADDIW
+	{0xFE00707F, 0x0000101B, immediate(sllw)},  // SLLIW
+	{0xFE00707F, 0x0000501B, immediate(srlw)},  // SRLIW
+	{0xFE00707F, 0x4000501B, immediate(sraw)},  // SRAIW
+	{0xFE00707F, 0x0000003B, register(addw)},   // ADDW
+	{0xFE00707F, 0x4000003B, register(subw)},   // SUBW
+	{0xFE00707F, 0x0000103B, register(sllw)},   // SLLW
+	{0xFE00707F, 0x0000503B, register(srlw)},   // SRLW
+	{0xFE00707F, 0x4000503B, register(sraw)},   // SRAW
 }
 
 type binaryOp func(a, b uint64) uint64

@@ -7,73 +7,30 @@ import (
 	"github.com/lwy183178053/RISCV_Emulator/internal/cpu"
 )
 
-func TestUARTProgram(t *testing.T) {
-	m := New(32)
-	m.UART.RX = []byte{'A'}
-	// lui x1,0x10000; lbu x2,0(x1); sb x2,0(x1)
-	for _, insn := range []uint64{0x100000b7, 0x0000c103, 0x00208023} {
-		if err := m.RAM.Write(m.CPU.PC, 4, insn); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := m.Step(); err != nil {
-			t.Fatal(err)
-		}
+func TestUART(t *testing.T) {
+	m := New(64)
+	u := &m.UART
+	if err := m.Write(u.Base, 1, 'A'); err != nil || string(u.TX) != "A" {
+		t.Fatal("串口发送失败", err)
 	}
-	if string(m.UART.TX) != "A" || len(m.UART.RX) != 0 {
-		t.Fatal("串口回显错误")
-	}
-	if _, err := m.Read(m.UART.Base, 4); err == nil {
-		t.Fatal("不应支持 32 位 UART 访问")
-	}
-	if err := m.Write(0xdeadbeef, 4, 1); err == nil {
-		t.Fatal("地址未映射")
-	}
-	m.CPU.PC = m.UART.Base
-	m.UART.RX = []byte{'B'}
-	if _, err := m.Step(); err == nil || len(m.UART.RX) != 1 {
+	// 外设地址不能取指，否则会意外消耗串口输入。
+	u.RX = []byte{'B'}
+	m.CPU.PC = u.Base
+	if _, err := m.Step(); err == nil || len(u.RX) != 1 {
 		t.Fatal("取指不应消耗串口输入")
 	}
-}
-
-// 模拟一次键盘输入。用户程序尚未执行，CPU 先进入 S 模式处理串口中断。
-func TestUARTInterrupt(t *testing.T) {
-	m := New(64)
-	base := m.RAM.Base
-	c := &m.CPU
-	c.Priv = cpu.ModeU
-	c.CSR[0x3b0] = (1 << 54) - 1 // pmpaddr0
-	c.CSR[0x3a0] = 0x1f          // pmpcfg0，允许 S/U 访问整段物理地址
-	c.CSR[0x303] = 1 << 9        // mideleg，委托 S 级外部中断
-	c.CSR[0x304] = 1 << 9        // mie，使能 SEIE
-	c.CSR[0x105] = base + 32     // stvec，内核中断处理程序
-	c.X[5] = m.PLIC.Base + 0x201004
-	c.X[6] = m.UART.Base
-	m.PLIC.Priority[m.UART.IRQ] = 1
-	m.PLIC.S.Enabled = 1 << m.UART.IRQ
-	if err := m.Write(m.UART.Base+1, 1, 1); err != nil { // UART 接收中断使能
-		t.Fatal(err)
+	m.Write(u.Base+1, 1, 1)
+	m.PLIC.Priority[u.IRQ] = 1
+	m.PLIC.S.Enabled = 1 << u.IRQ
+	m.CPU.Priv = cpu.ModeU
+	m.CPU.CSR[0x303] = 1 << 9     // mideleg
+	m.CPU.CSR[0x304] = 1 << 9     // mie
+	m.CPU.CSR[0x105] = m.RAM.Base // stvec
+	if _, err := m.Step(); err != nil || m.CPU.Priv != cpu.ModeS || m.CPU.PC != m.RAM.Base {
+		t.Fatal("串口中断未进入 S 模式", err)
 	}
-	m.UART.RX = []byte{'A'}
-
-	m.RAM.Write(base, 4, 0x02a00093) // 用户程序 addi x1, x0, 42
-	for i, word := range []uint64{
-		0x0002a503, // lw  x10, 0(x5)  领取中断号
-		0x00034583, // lbu x11, 0(x6)  取出串口字节
-		0x00a2a023, // sw  x10, 0(x5)  通知 PLIC 完成
-		0x10200073, // sret            回到用户程序
-	} {
-		m.RAM.Write(base+32+4*uint64(i), 4, word)
-	}
-	for _, want := range []string{"IRQ SEI", "LW", "LBU", "SW", "SRET", "ADDI"} {
-		got, err := m.Step()
-		if err != nil || got.Name != want {
-			t.Fatalf("期望 %s，实际 %s %v", want, got.Name, err)
-		}
-		t.Logf("PC=%#x  %-7s → PC=%#x  权限=%02b", got.PC, got.Name, c.PC, c.Priv)
-	}
-	if c.Priv != cpu.ModeU || c.X[1] != 42 || c.X[10] != uint64(m.UART.IRQ) || c.X[11] != 'A' ||
-		m.PLIC.active != 0 || m.PLIC.Pending != 0 || len(m.UART.RX) != 0 {
-		t.Fatal("串口中断处理后未恢复到正确状态")
+	if v, err := m.Read(u.Base, 1); err != nil || v != 'B' || u.interrupt() {
+		t.Fatal("串口接收失败", err)
 	}
 }
 

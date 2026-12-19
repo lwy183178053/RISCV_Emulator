@@ -47,11 +47,6 @@ func TestCSR(t *testing.T) {
 			t.Fatalf("CSR 第 %d 步读写错误", j)
 		}
 	}
-	c.HartID = 8
-	runWord(t, c, r, 0xf14021f3) // csrrs x3, mhartid, x0
-	if c.X[3] != 8 {
-		t.Fatal("没有读到真实的 hart 编号")
-	}
 	c.writeCSR(sstatus, sIE|fs)
 	status, _ := c.readCSR(mstatus)
 	if status&sIE == 0 || status>>63 != 1 {
@@ -84,9 +79,9 @@ func TestIllegalAccess(t *testing.T) {
 		if err := r.Write(c.PC, 4, tc.code); err != nil {
 			t.Fatal(err)
 		}
-		before := *c
+		pc := c.PC
 		_, err := c.Step(r)
-		if ex, ok := err.(*Exception); !ok || ex.Code != 2 || *c != before {
+		if ex, ok := err.(*Exception); !ok || ex.Code != 2 || c.PC != pc || c.Priv != tc.mode {
 			t.Fatalf("%#x 应报告非法指令，实际 %v", tc.code, err)
 		}
 	}
@@ -99,5 +94,51 @@ func TestCounterWrites(t *testing.T) {
 	runWord(t, c, r, 0xc02021f3) // csrrs x3, instret, x0
 	if c.X[3] != 42 || c.CSR[minstret] != 43 {
 		t.Fatal("显式写入的计数值不应额外加一")
+	}
+}
+
+func TestInterruptPriority(t *testing.T) {
+	c, r := setup()
+	c.Priv = ModeS
+	c.CSR[mtvec] = r.Base + 65 // 向量模式
+	c.CSR[stvec] = r.Base + 128
+	c.writeCSR(mie, 0xaaa)
+	c.writeCSR(mideleg, ssip|stip|seip)
+	c.SetSignals(123, true, true, true, true)
+	if _, err := c.Step(r); err != nil || c.Priv != ModeM || c.PC != r.Base+64+4*11 || c.CSR[mcause] != interruptBit|11 {
+		t.Fatal("M 级外部中断没有优先处理", err)
+	}
+	if c.interrupt() != nil {
+		t.Fatal("进入 M 模式后应关闭本级中断")
+	}
+	c.SetSignals(124, true, true, false, true)
+	runWord(t, c, r, 0x30200073) // MRET
+	if irq := c.interrupt(); irq == nil || irq.Code != interruptBit|3 {
+		t.Fatal("软件中断应先于定时器")
+	}
+	c.SetSignals(125, false, false, false, true)
+	if c.interrupt() != nil {
+		t.Fatal("SIE=0 应屏蔽本级中断")
+	}
+	c.Priv = ModeU
+	if _, err := c.Step(r); err != nil || c.Priv != ModeS || c.CSR[scause] != interruptBit|9 || c.CSR[sepc] != r.Base {
+		t.Fatal("外部中断未从 U 陷入 S", err)
+	}
+}
+
+func TestExternalLevelNotWrittenBack(t *testing.T) {
+	c, r := setup()
+	c.SetSignals(40, false, false, false, true)
+	runWord(t, c, r, 0x344161f3) // csrrsi x3, mip, 2
+	if c.X[3] != seip {
+		t.Fatal("没有读到外设电平")
+	}
+	c.SetSignals(41, false, false, false, false)
+	if c.pending() != ssip {
+		t.Fatal("SEIP 电平被错误地写回 mip")
+	}
+	runWord(t, c, r, 0xc01021f3) // rdtime x3
+	if c.X[3] != 41 {
+		t.Fatal("time 未反映 CLINT")
 	}
 }

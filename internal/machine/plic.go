@@ -5,6 +5,23 @@ import (
 	"math/bits"
 )
 
+// PLIC 接收外设中断。位图的第 n 位代表中断源 n，编号 0 保留。
+type PLIC struct {
+	Base     uint64
+	Pending  uint64     // 正在等待处理的中断
+	active   uint64     // 已领取、尚未完成的中断
+	Priority [64]uint32 // 每个中断源的优先级
+
+	M PLICContext // 发给 M 模式的中断配置
+	S PLICContext // 发给 S 模式的中断配置
+}
+
+// PLICContext 决定一个目标接收哪些外部中断。
+type PLICContext struct {
+	Enabled   uint64 // 允许接收的中断源
+	Threshold uint32 // 中断优先级必须高于此值
+}
+
 func (p *PLIC) raise(id uint32) {
 	bit := uint64(1) << id
 	if id != 0 && p.active&bit == 0 {

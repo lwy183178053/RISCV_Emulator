@@ -5,6 +5,14 @@ import "fmt"
 // Timebase 是每秒的虚拟时钟计数。普通指令推进一个 tick。
 const Timebase = 100_000_000
 
+// CLINT 为当前 hart 提供计时器和软件中断。
+type CLINT struct {
+	Base     uint64 // 物理起始地址
+	MTime    uint64 // 当前计时值
+	MTimeCmp uint64 // 计时值达到此值时，机器定时器中断挂起
+	MSIP     bool   // 机器软件中断是否挂起
+}
+
 func (c *CLINT) access(offset uint64, size int, v uint64, write bool) (uint64, error) {
 	if offset == 0 && size == 4 {
 		if write {

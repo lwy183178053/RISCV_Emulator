@@ -22,29 +22,27 @@ func (i instruction) immJ() uint64 {
 
 type handler func(*step) error
 type operation struct {
-	name        string
 	mask, match instruction
 	execute     handler
 }
 
 // 每个扩展在自己的文件中维护表。固定编码位与指令速查表一致。
-var byOpcode [128][]*operation
+var byOpcode [128][]operation
 
 func init() {
 	// 先按低 7 位分组，保持原表中各指令的匹配顺序。
 	for _, table := range [][]operation{integerOps, mulOps, atomicOps, systemOps, floatOps} {
-		for n := range table {
-			op := &table[n]
+		for _, op := range table {
 			opcode := op.match & 127
 			byOpcode[opcode] = append(byOpcode[opcode], op)
 		}
 	}
 }
 
-func decode(i instruction) *operation {
+func decode(i instruction) handler {
 	for _, op := range byOpcode[i&127] {
 		if i&op.mask == op.match {
-			return op
+			return op.execute
 		}
 	}
 	return nil

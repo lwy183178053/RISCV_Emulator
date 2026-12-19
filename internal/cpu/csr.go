@@ -56,17 +56,17 @@ const (
 )
 
 var systemOps = []operation{
-	{"CSRRW", 0x0000707F, 0x00001073, csr},
-	{"CSRRS", 0x0000707F, 0x00002073, csr},
-	{"CSRRC", 0x0000707F, 0x00003073, csr},
-	{"CSRRWI", 0x0000707F, 0x00005073, csr},
-	{"CSRRSI", 0x0000707F, 0x00006073, csr},
-	{"CSRRCI", 0x0000707F, 0x00007073, csr},
-	{"FENCE.I", 0x0000707F, 0x0000100F, fence},
-	{"MRET", 0xFFFFFFFF, 0x30200073, mret},
-	{"WFI", 0xFFFFFFFF, 0x10500073, wfi},
-	{"SFENCE.VMA", 0xFE007FFF, 0x12000073, sfenceVMA},
-	{"SRET", 0xFFFFFFFF, 0x10200073, sret},
+	{0x0000707F, 0x00001073, csr},       // CSRRW
+	{0x0000707F, 0x00002073, csr},       // CSRRS
+	{0x0000707F, 0x00003073, csr},       // CSRRC
+	{0x0000707F, 0x00005073, csr},       // CSRRWI
+	{0x0000707F, 0x00006073, csr},       // CSRRSI
+	{0x0000707F, 0x00007073, csr},       // CSRRCI
+	{0x0000707F, 0x0000100F, fence},     // FENCE.I
+	{0xFFFFFFFF, 0x30200073, mret},      // MRET
+	{0xFFFFFFFF, 0x10500073, wfi},       // WFI
+	{0xFE007FFF, 0x12000073, sfenceVMA}, // SFENCE.VMA
+	{0xFFFFFFFF, 0x10200073, sret},      // SRET
 }
 
 // CSRRW 总是写。置位和清位指令根据源字段编号判断是否写入。

@@ -85,11 +85,12 @@ func (m *Machine) DeviceTree(args string, initrdStart, initrdEnd uint64) []byte 
 	t.Cells("interrupts", m.UART.IRQ)
 	t.End()
 	for _, disk := range m.Disks {
-		node("virtio_mmio", disk.Base, 0x1000, "virtio,mmio")
+		node("virtio_mmio", disk.Base, virtioSize, "virtio,mmio")
 		t.Cells("interrupt-parent", 2)
 		t.Cells("interrupts", disk.IRQ)
 		t.End()
 	}
+	// OpenSBI 用这个 SiFive 寄存器响应关机请求。
 	node("test", powerBase, 0x1000, "sifive,test1\x00sifive,test0\x00syscon")
 	t.Cells("phandle", 3)
 	t.End()

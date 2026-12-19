@@ -2,12 +2,24 @@ package machine
 
 import "fmt"
 
+// UART 是串口。命令行输入和输出都可以通过它传递。
+type UART struct {
+	Base               uint64 // 设备寄存器的物理起始地址
+	IRQ                uint32 // 连接到 PLIC 的中断源编号
+	RX                 []byte // 等待 CPU 读取的字节
+	TX                 []byte // 等待发送到终端的字节
+	ier, lcr, mcr, scr byte
+	dll, dlm           byte // DLAB 置位时访问分频寄存器
+	fifo, txIRQ        bool
+}
+
 // 16550 的必要寄存器。发送立即完成，LSR 的 THRE 和 TEMT 始终为 1。
 func (u *UART) interrupt() bool {
 	return u.ier&1 != 0 && len(u.RX) > 0 || u.ier&2 != 0 && u.txIRQ
 }
 
 func (u *UART) access(offset uint64, value byte, write bool) (uint64, error) {
+	// DLAB 置位后，原来的收发寄存器和中断使能寄存器用于设置波特率。
 	if u.lcr&0x80 != 0 && offset <= 1 {
 		reg := &u.dll
 		if offset == 1 {

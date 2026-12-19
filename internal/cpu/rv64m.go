@@ -3,19 +3,19 @@ package cpu
 import "math/bits"
 
 var mulOps = []operation{
-	{"MUL", 0xFE00707F, 0x02000033, register(mul)},
-	{"MULH", 0xFE00707F, 0x02001033, register(mulh)},
-	{"MULHSU", 0xFE00707F, 0x02002033, register(mulhsu)},
-	{"MULHU", 0xFE00707F, 0x02003033, register(mulhu)},
-	{"DIV", 0xFE00707F, 0x02004033, register(div)},
-	{"DIVU", 0xFE00707F, 0x02005033, register(divu)},
-	{"REM", 0xFE00707F, 0x02006033, register(rem)},
-	{"REMU", 0xFE00707F, 0x02007033, register(remu)},
-	{"MULW", 0xFE00707F, 0x0200003B, register(mulw)},
-	{"DIVW", 0xFE00707F, 0x0200403B, register(divw)},
-	{"DIVUW", 0xFE00707F, 0x0200503B, register(divuw)},
-	{"REMW", 0xFE00707F, 0x0200603B, register(remw)},
-	{"REMUW", 0xFE00707F, 0x0200703B, register(remuw)},
+	{0xFE00707F, 0x02000033, register(mul)},    // MUL
+	{0xFE00707F, 0x02001033, register(mulh)},   // MULH
+	{0xFE00707F, 0x02002033, register(mulhsu)}, // MULHSU
+	{0xFE00707F, 0x02003033, register(mulhu)},  // MULHU
+	{0xFE00707F, 0x02004033, register(div)},    // DIV
+	{0xFE00707F, 0x02005033, register(divu)},   // DIVU
+	{0xFE00707F, 0x02006033, register(rem)},    // REM
+	{0xFE00707F, 0x02007033, register(remu)},   // REMU
+	{0xFE00707F, 0x0200003B, register(mulw)},   // MULW
+	{0xFE00707F, 0x0200403B, register(divw)},   // DIVW
+	{0xFE00707F, 0x0200503B, register(divuw)},  // DIVUW
+	{0xFE00707F, 0x0200603B, register(remw)},   // REMW
+	{0xFE00707F, 0x0200703B, register(remuw)},  // REMUW
 }
 
 func mul(a, b uint64) uint64   { return a * b }

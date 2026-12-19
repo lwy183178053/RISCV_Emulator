@@ -10,60 +10,59 @@ type compressed struct {
 
 // 同一组内优先匹配更具体的编码，例如 C.EBREAK、C.JALR、C.ADD。
 var compressedOps = []struct {
-	name        string
 	mask, match instruction
 	expand      func(compressed) instruction
 }{
-	{"C.EBREAK", 0xFFFF, 0x9002, func(c compressed) instruction { return 0x00100073 }},
-	{"C.SUB", 0xFC63, 0x8C01, func(c compressed) instruction { return rType(0x40000033, c.a, c.a, c.b) }},
-	{"C.XOR", 0xFC63, 0x8C21, func(c compressed) instruction { return rType(0x4033, c.a, c.a, c.b) }},
-	{"C.OR", 0xFC63, 0x8C41, func(c compressed) instruction { return rType(0x6033, c.a, c.a, c.b) }},
-	{"C.AND", 0xFC63, 0x8C61, func(c compressed) instruction { return rType(0x7033, c.a, c.a, c.b) }},
-	{"C.SUBW", 0xFC63, 0x9C01, func(c compressed) instruction { return rType(0x4000003B, c.a, c.a, c.b) }},
-	{"C.ADDW", 0xFC63, 0x9C21, func(c compressed) instruction { return rType(0x3b, c.a, c.a, c.b) }},
-	{"C.JR", 0xF07F, 0x8002, func(c compressed) instruction { return c.jr() }},
-	{"C.JALR", 0xF07F, 0x9002, func(c compressed) instruction { return iType(0x67, 1, c.rd, 0) }},
-	{"C.MV", 0xF003, 0x8002, func(c compressed) instruction { return rType(0x33, c.rd, 0, c.rs2) }},
-	{"C.ADD", 0xF003, 0x9002, func(c compressed) instruction { return rType(0x33, c.rd, c.rd, c.rs2) }},
-	{"C.NOP", 0xEF83, 0x0001, func(c compressed) instruction { return 0x13 }},
-	{"C.ADDI16SP", 0xEF83, 0x6101, func(c compressed) instruction { return c.addi16sp() }},
-	{"C.ANDI", 0xEC03, 0x8801, func(c compressed) instruction { return iType(0x7013, c.a, c.a, c.imm) }},
-	{"C.SRLI", 0xEC03, 0x8001, func(c compressed) instruction { return iType(0x5013, c.a, c.a, c.shamt) }},
-	{"C.SRAI", 0xEC03, 0x8401, func(c compressed) instruction { return iType(0x5013, c.a, c.a, c.shamt|0x400) }},
-	{"C.ADDI4SPN", 0xE003, 0x0000, func(c compressed) instruction { return c.addi4spn() }},
-	{"C.LW", 0xE003, 0x4000, func(c compressed) instruction { return c.load(0x2003, c.lwOffset()) }},
-	{"C.SW", 0xE003, 0xC000, func(c compressed) instruction { return c.store(0x2023, c.lwOffset()) }},
-	{"C.ADDI", 0xE003, 0x0001, func(c compressed) instruction { return iType(0x13, c.rd, c.rd, c.imm) }},
-	{"C.LI", 0xE003, 0x4001, func(c compressed) instruction { return iType(0x13, c.rd, 0, c.imm) }},
-	{"C.LUI", 0xE003, 0x6001, func(c compressed) instruction { return c.lui() }},
-	{"C.J", 0xE003, 0xA001, func(c compressed) instruction { return c.jump() }},
-	{"C.BEQZ", 0xE003, 0xC001, func(c compressed) instruction { return c.branch(0x63) }},
-	{"C.BNEZ", 0xE003, 0xE001, func(c compressed) instruction { return c.branch(0x1063) }},
-	{"C.LWSP", 0xE003, 0x4002, func(c compressed) instruction { return c.stackLoad(0x2003, c.lwspOffset()) }},
-	{"C.SWSP", 0xE003, 0xC002, func(c compressed) instruction { return sType(0x2023, 2, c.rs2, c.swspOffset()) }},
-	{"C.LD", 0xE003, 0x6000, func(c compressed) instruction { return c.load(0x3003, c.ldOffset()) }},
-	{"C.SD", 0xE003, 0xE000, func(c compressed) instruction { return c.store(0x3023, c.ldOffset()) }},
-	{"C.ADDIW", 0xE003, 0x2001, func(c compressed) instruction { return c.addiw() }},
-	{"C.SLLI", 0xE003, 0x0002, func(c compressed) instruction { return iType(0x1013, c.rd, c.rd, c.shamt) }},
-	{"C.LDSP", 0xE003, 0x6002, func(c compressed) instruction { return c.stackLoad(0x3003, c.ldspOffset()) }},
-	{"C.SDSP", 0xE003, 0xE002, func(c compressed) instruction { return sType(0x3023, 2, c.rs2, c.sdspOffset()) }},
-	{"C.FLD", 0xE003, 0x2000, func(c compressed) instruction { return c.load(0x3007, c.ldOffset()) }},
-	{"C.FSD", 0xE003, 0xA000, func(c compressed) instruction { return c.store(0x3027, c.ldOffset()) }},
-	{"C.FLDSP", 0xE003, 0x2002, func(c compressed) instruction { return iType(0x3007, c.rd, 2, c.ldspOffset()) }},
-	{"C.FSDSP", 0xE003, 0xA002, func(c compressed) instruction { return sType(0x3027, 2, c.rs2, c.sdspOffset()) }},
+	{0xFFFF, 0x9002, func(c compressed) instruction { return 0x00100073 }},                       // C.EBREAK
+	{0xFC63, 0x8C01, func(c compressed) instruction { return rType(0x40000033, c.a, c.a, c.b) }}, // C.SUB
+	{0xFC63, 0x8C21, func(c compressed) instruction { return rType(0x4033, c.a, c.a, c.b) }},     // C.XOR
+	{0xFC63, 0x8C41, func(c compressed) instruction { return rType(0x6033, c.a, c.a, c.b) }},     // C.OR
+	{0xFC63, 0x8C61, func(c compressed) instruction { return rType(0x7033, c.a, c.a, c.b) }},     // C.AND
+	{0xFC63, 0x9C01, func(c compressed) instruction { return rType(0x4000003B, c.a, c.a, c.b) }}, // C.SUBW
+	{0xFC63, 0x9C21, func(c compressed) instruction { return rType(0x3b, c.a, c.a, c.b) }},       // C.ADDW
+	{0xF07F, 0x8002, compressed.jr}, // C.JR
+	{0xF07F, 0x9002, func(c compressed) instruction { return iType(0x67, 1, c.rd, 0) }},                 // C.JALR
+	{0xF003, 0x8002, func(c compressed) instruction { return rType(0x33, c.rd, 0, c.rs2) }},             // C.MV
+	{0xF003, 0x9002, func(c compressed) instruction { return rType(0x33, c.rd, c.rd, c.rs2) }},          // C.ADD
+	{0xEF83, 0x0001, func(c compressed) instruction { return 0x13 }},                                    // C.NOP
+	{0xEF83, 0x6101, compressed.addi16sp},                                                               // C.ADDI16SP
+	{0xEC03, 0x8801, func(c compressed) instruction { return iType(0x7013, c.a, c.a, c.imm) }},          // C.ANDI
+	{0xEC03, 0x8001, func(c compressed) instruction { return iType(0x5013, c.a, c.a, c.shamt) }},        // C.SRLI
+	{0xEC03, 0x8401, func(c compressed) instruction { return iType(0x5013, c.a, c.a, c.shamt|0x400) }},  // C.SRAI
+	{0xE003, 0x0000, compressed.addi4spn},                                                               // C.ADDI4SPN
+	{0xE003, 0x4000, func(c compressed) instruction { return c.load(0x2003, c.lwOffset()) }},            // C.LW
+	{0xE003, 0xC000, func(c compressed) instruction { return c.store(0x2023, c.lwOffset()) }},           // C.SW
+	{0xE003, 0x0001, func(c compressed) instruction { return iType(0x13, c.rd, c.rd, c.imm) }},          // C.ADDI
+	{0xE003, 0x4001, func(c compressed) instruction { return iType(0x13, c.rd, 0, c.imm) }},             // C.LI
+	{0xE003, 0x6001, compressed.lui},                                                                    // C.LUI
+	{0xE003, 0xA001, compressed.jump},                                                                   // C.J
+	{0xE003, 0xC001, func(c compressed) instruction { return c.branch(0x63) }},                          // C.BEQZ
+	{0xE003, 0xE001, func(c compressed) instruction { return c.branch(0x1063) }},                        // C.BNEZ
+	{0xE003, 0x4002, func(c compressed) instruction { return c.stackLoad(0x2003, c.lwspOffset()) }},     // C.LWSP
+	{0xE003, 0xC002, func(c compressed) instruction { return sType(0x2023, 2, c.rs2, c.swspOffset()) }}, // C.SWSP
+	{0xE003, 0x6000, func(c compressed) instruction { return c.load(0x3003, c.ldOffset()) }},            // C.LD
+	{0xE003, 0xE000, func(c compressed) instruction { return c.store(0x3023, c.ldOffset()) }},           // C.SD
+	{0xE003, 0x2001, compressed.addiw},                                                                  // C.ADDIW
+	{0xE003, 0x0002, func(c compressed) instruction { return iType(0x1013, c.rd, c.rd, c.shamt) }},      // C.SLLI
+	{0xE003, 0x6002, func(c compressed) instruction { return c.stackLoad(0x3003, c.ldspOffset()) }},     // C.LDSP
+	{0xE003, 0xE002, func(c compressed) instruction { return sType(0x3023, 2, c.rs2, c.sdspOffset()) }}, // C.SDSP
+	{0xE003, 0x2000, func(c compressed) instruction { return c.load(0x3007, c.ldOffset()) }},            // C.FLD
+	{0xE003, 0xA000, func(c compressed) instruction { return c.store(0x3027, c.ldOffset()) }},           // C.FSD
+	{0xE003, 0x2002, func(c compressed) instruction { return iType(0x3007, c.rd, 2, c.ldspOffset()) }},  // C.FLDSP
+	{0xE003, 0xA002, func(c compressed) instruction { return sType(0x3027, 2, c.rs2, c.sdspOffset()) }}, // C.FSDSP
 }
 
-func expand(raw instruction) (string, instruction) {
+func expand(raw instruction) instruction {
 	c := compressed{raw: raw, rd: raw >> 7 & 31, rs2: raw >> 2 & 31,
 		a: 8 + (raw >> 7 & 7), b: 8 + (raw >> 2 & 7)}
 	c.shamt = c.rs2 | c.field(12, 12, 5)
 	c.imm = instruction(sext(uint64(c.shamt), 6))
 	for _, op := range compressedOps {
 		if raw&op.mask == op.match {
-			return op.name, op.expand(c)
+			return op.expand(c)
 		}
 	}
-	return "", 0
+	return 0
 }
 
 // field 取压缩指令的 [hi:lo] 位，搬到立即数的第 dst 位开始的位置。

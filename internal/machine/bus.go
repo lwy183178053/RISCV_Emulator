@@ -8,10 +8,11 @@ import (
 )
 
 const (
-	powerBase = 0x100000
-	clintSize = 0x10000
-	plicSize  = 0x210000
-	uartSize  = 0x100
+	powerBase  = 0x100000
+	clintSize  = 0x10000
+	plicSize   = 0x210000
+	uartSize   = 0x100
+	virtioSize = 0x1000 // 每个 VirtIO 设备占一个 4 KiB 寄存器窗口
 )
 
 // Bus 按物理地址选设备。RAM 之外的读写可能有副作用，例如读串口会取走一个字节。
@@ -55,7 +56,7 @@ func (b *Bus) mmio(addr uint64, size int, v uint64, write bool) (uint64, error) 
 		return 0, nil
 	}
 	for _, disk := range b.Disks {
-		if addr-disk.Base < 0x1000 {
+		if addr-disk.Base < virtioSize {
 			return disk.Access(&b.RAM, addr-disk.Base, size, uint32(v), write)
 		}
 	}

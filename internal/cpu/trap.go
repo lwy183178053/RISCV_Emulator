@@ -12,11 +12,11 @@ func (e *Exception) Error() string {
 	return fmt.Sprintf("%s (cause=%d, tval=%#x)", e.Reason, e.Code, e.Value)
 }
 func fault(code, value uint64, reason string) error { return &Exception{code, value, reason} }
-func (s *step) illegal() error                      { return fault(2, uint64(s.trace.Word), "非法指令或权限不足") }
+func (s *step) illegal() error                      { return fault(2, uint64(s.raw), "非法指令或权限不足") }
 func ecall(s *step) error                           { return fault(8+uint64(s.Priv), 0, "ECALL") }
 func ebreak(s *step) error                          { return fault(3, s.PC, "EBREAK") }
 
-// 裸机调试约定：入口为零时停在出错指令。同步异常总是跳到 BASE。
+// 保存原权限和中断使能位，交给 MRET 或 SRET 恢复。入口为零时将错误返回给调用方。
 func (c *CPU) takeTrap(e *Exception) bool {
 	status := c.CSR[mstatus]
 	code := e.Code &^ interruptBit
@@ -76,11 +76,12 @@ func sret(s *step) error {
 	return nil
 }
 
-// WFI 允许立即继续执行。
+// 只有合法的 WFI 才能让本次单步进入空闲状态。
 func wfi(s *step) error {
 	if s.Priv == ModeU || s.Priv == ModeS && s.CSR[mstatus]&tw != 0 {
 		return s.illegal()
 	}
+	s.idle = true
 	return nil
 }
 func sfenceVMA(s *step) error {

@@ -10,7 +10,7 @@ const (
 	ModeM Privilege = 0b11 // OpenSBI 固件
 )
 
-// CPU 表示一个硬件线程（hart）。初版只有一个核心，运行一个 hart。
+// CPU 保存一个硬件线程（hart）的状态。
 type CPU struct {
 	Name   string // 处理器型号
 	HartID uint64 // 硬件线程编号，单核时为 0
@@ -22,7 +22,7 @@ type CPU struct {
 
 	// CSR 地址有 12 位。这里按地址预留槽位，部分地址无效或共享状态。
 	CSR         [4096]uint64
-	scratch     *step // 单 hart 复用单步临时变量
+	scratch     step // 单 hart 复用单步临时变量
 	tlb         [256]translation
 	clock       uint64      // CLINT 提供的 time
 	seip        bool        // PLIC 的 S 级外部中断线，与 mip.SEIP 软件位分开
@@ -31,12 +31,6 @@ type CPU struct {
 
 // Reset 保留处理器型号和编号，把执行状态恢复到本机的上电初值。
 func (c *CPU) Reset(pc uint64) {
-	*c = CPU{Name: c.Name, HartID: c.HartID, PC: pc, Priv: ModeM, scratch: &step{}}
-	c.CSR[mstatus] = 1 << 13 // 裸机示例默认启用浮点，FS = Initial
-}
-
-func (c *CPU) writeX(rd uint32, value uint64) {
-	if rd != 0 {
-		c.X[rd] = value
-	}
+	*c = CPU{Name: c.Name, HartID: c.HartID, PC: pc, Priv: ModeM}
+	c.CSR[mstatus] = 1 << 13 // FS = Initial，允许执行浮点指令
 }

@@ -1,8 +1,8 @@
-# 从一条 SB 指令到 Ubuntu
+# Ubuntu 启动与总线
 
 ## 先运行
 
-在项目根目录执行 `go run . -ubuntu`。第一次需要[准备启动材料](#准备启动材料)。本工作区已生成镜像，直接运行即可。
+在项目根目录执行 `go run . -ubuntu`。首次使用时如缺少镜像，请先[准备启动材料](#准备启动材料)。
 
 启动时先看到 OpenSBI 的平台信息，再看到 Linux 内核日志。出现 `bash-5.1#` 后，在模拟器里依次执行。
 
@@ -63,41 +63,15 @@ CPU 取指、加载或存储
 
 这些地址参考 [QEMU virt 的布局](https://github.com/qemu/qemu/blob/master/hw/riscv/virt.c)。512 MiB RAM 的范围是 `0x80000000` 到 `0x9FFFFFFF`，两端都包括。低地址的外设不会占用这段 RAM。设备树把同一组参数告诉固件和 Linux，程序不用自己猜外设在哪。
 
-[串口小实验](../testdata/uart.s)中有两条 `SB`。第一条把 65 写到 RAM，随后用 `LBU` 读回来。第二条把同一个 65 写到串口发送寄存器，终端显示字符 A。
+同一条 `SB` 指令写入不同的物理地址，会产生不同的效果。把 65 写入 `0x80000020` 会修改 RAM 中的一个字节，写入 `0x10000000` 则会从串口发出字符 A。可以沿 [access.go](../internal/cpu/access.go) → [mmu.go](../internal/cpu/mmu.go) → [bus.go](../internal/machine/bus.go) → [uart.go](../internal/machine/uart.go) 追踪写入过程。
 
-```powershell
-New-Item -ItemType Directory -Force -Path build | Out-Null
-riscv64-unknown-elf-gcc -march=rv64gc -mabi=lp64d -nostdlib '-Wl,-Ttext=0x80000000,--no-relax' testdata/uart.s -o build/uart.elf
-riscv64-unknown-elf-objcopy -O binary -j .text build/uart.elf build/uart.bin
-go run . -bin build/uart.bin
-```
-
-最后一条 `SB` 会打印 `UART TX = "A"`。沿 [access.go](../internal/cpu/access.go) → [mmu.go](../internal/cpu/mmu.go) → [bus.go](../internal/machine/bus.go) → [uart.go](../internal/machine/uart.go) 追踪一次写入。串口读数据会取走字节，所以 CPU 取指和原子操作只允许访问 RAM。
-
-### 输入一个 A，CPU 怎么知道去执行内核代码
-
-执行下面的[串口中断实验](../internal/machine/bus_test.go)。它只用 64 字节 RAM 和五条指令，不需要任何镜像。实验先设置好中断委托和入口，再向串口接收队列放入一个 A。
-
-```powershell
-go test -count=1 -run '^TestUARTInterrupt$' -v ./internal/machine
-```
-
-| 当前 PC | 发生的事 | 下一条 PC | 执行后权限 |
-| --- | --- | --- | --- |
-| `0x80000000` | PLIC 报告串口中断，CPU 把当前 PC 存到 `sepc`，跳到 `stvec` | `0x80000020` | `01` S |
-| `0x80000020` | `LW` 从 PLIC 领取中断号 10 | `0x80000024` | `01` S |
-| `0x80000024` | `LBU` 从 UART 取出 65，也就是 A | `0x80000028` | `01` S |
-| `0x80000028` | `SW` 把 10 写回 PLIC，表示处理完成 | `0x8000002C` | `01` S |
-| `0x8000002C` | `SRET` 从 `sepc` 恢复 PC，从 `SPP` 恢复权限 | `0x80000000` | `00` U |
-| `0x80000000` | 用户程序的 `ADDI` 终于执行，x1 得到 42 | `0x80000004` | `00` U |
-
-同一个 `0x80000000` 出现两次。第一次 CPU 在指令执行前响应了中断，第二次才真正执行加法。实验把用户程序和处理程序放在相距 32 字节的位置，便于观察。CPU 根据中断委托、入口寄存器和返回指令改变权限，无需识别哪段代码属于 Linux。
+键盘输入经终端送入 UART。启用接收中断后，PLIC 通知 CPU。CPU 根据委托和中断使能位决定是否跳到 `stvec`。内核取走字节、通知 PLIC 处理完成，再通过 `SRET` 恢复权限和 PC。
 
 ### 磁盘是怎样接入的
 
 驱动在 RAM 中放好请求头、数据缓冲区和完成状态的地址，再通过 MMIO 通知磁盘。设备检查缓冲区范围并读写镜像，更新完成队列，最后经 PLIC 提醒 CPU。用 [块设备测试](../internal/virtio/block_test.go) 可以单独观察读写、只读保护和越界处理。当前支持 [VirtIO 1.x](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) 的单个分离式队列，扇区为 512 字节。
 
-命令行的 `-disk` 指定一块盘。想观察 Linux 如何识别两块独立硬盘，可读[双盘实验](../disks_test.go)并运行 `go test -tags integration -count=1 -run '^TestTwoDisks$' -v .`。实验先调用两次 `AttachDisk` 接入临时盘，再从内存启动 BusyBox。内核把第一块盘的 `/sys/block/vda/ro` 报为 1，第二块盘的 `/sys/block/vdb/ro` 报为 0。关机后再从宿主机读取文件，只有第二块盘的内容发生变化。
+命令行的 `-disk` 指定一块盘。进入 Ubuntu 后，可以用 `cat /sys/block/vda/ro` 查看磁盘权限，1 表示只读，0 表示可写。
 
 ## 从固件到用户态
 
@@ -118,7 +92,7 @@ go run . -kernel images/ubuntu-Image -initrd images/busybox.cpio
 
 ## 准备启动材料
 
-本地已有镜像可跳过本节。换电脑时可以复制已生成的文件，或将下面两份官方压缩包放入项目后重新制作。
+本地已有镜像可跳过本节。需要重新制作时，将两份官方压缩包放在对应目录中。
 
 | 目录 | 文件与来源 |
 | --- | --- |
@@ -133,21 +107,14 @@ wsl.exe -d Ubuntu-22.04 -u root --exec bash tools/prepare-ubuntu.sh
 
 [制作脚本](../tools/prepare-ubuntu.sh)校验两份压缩包，提取 Live Media 分区中的内核、Ubuntu Server Minimal 根文件系统和配套内核模块，生成独立的 2 GiB ext4 系统盘。它会保留原始安装镜像，遇到已存在的 `images/ubuntu.img` 会停止。已有用户文件时请先备份或另存系统盘。当前流程直接引导内核，未运行 UEFI、GRUB 或交互式安装程序。
 
-## 在另一台电脑上运行
+### 各文件的用途
 
-在 Windows 上执行 `go build -o build/rv.exe .`，然后按下图复制文件。固件、内核和根文件系统均为 RISC-V 版本。模拟器本身应按宿主机平台编译。
-
-```text
-MyRV64/
-├── rv.exe
-├── firmware/
-│   └── fw_dynamic.bin
-└── images/
-    ├── ubuntu-Image
-    └── ubuntu.img
-```
-
-进入 `MyRV64` 目录执行 `.\rv.exe -ubuntu`，程序从当前目录查找固件和镜像。单独运行 `-sbi` 需多复制一份 `firmware/fw_jump.bin`，无盘实验另需 `images/busybox.cpio`。整机模拟在本地执行，目标电脑无需安装 Go、交叉编译器或 QEMU。
+| 使用场景 | 所需文件 |
+| --- | --- |
+| 运行 Ubuntu | `firmware/fw_dynamic.bin`、`images/ubuntu-Image`、`images/ubuntu.img` |
+| 单独检查 OpenSBI | `firmware/fw_jump.bin` |
+| 无盘启动 Linux | `firmware/fw_dynamic.bin`、`images/ubuntu-Image`、`images/busybox.cpio` |
+| 重新制作启动材料 | 上面的两份官方压缩包、各目录的 `SHA256SUMS` 和 `tools/` 中的脚本 |
 
 ## 已知边界
 

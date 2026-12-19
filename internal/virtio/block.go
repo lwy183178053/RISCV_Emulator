@@ -2,7 +2,6 @@
 package virtio
 
 import (
-	"encoding/binary"
 	"fmt"
 	"os"
 )
@@ -62,8 +61,8 @@ func (b *Block) request(chain []buffer) (uint32, error) {
 		return 0, fmt.Errorf("缺少可写的 VirtIO 状态字节")
 	}
 	header := chain[0].data
-	op := binary.LittleEndian.Uint32(header)
-	sector := binary.LittleEndian.Uint64(header[8:])
+	op := le.Uint32(header)
+	sector := le.Uint64(header[8:])
 	n, status := b.transfer(op, sector, chain[1:len(chain)-1])
 	last.data[0] = status
 	return n + 1, nil

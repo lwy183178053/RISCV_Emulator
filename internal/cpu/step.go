@@ -1,6 +1,6 @@
 package cpu
 
-// Bus 是 CPU 看到的物理地址空间。单元测试也可以只连接一块 RAM。
+// Bus 是 CPU 看到的物理地址空间。地址转换和权限检查由 CPU 在访问总线前完成。
 type Bus interface {
 	Read(addr uint64, size int) (uint64, error)
 	Write(addr uint64, size int, value uint64) error
@@ -8,63 +8,50 @@ type Bus interface {
 	WriteVersion() uint64
 }
 
-// Trace 始终保存原始机器码。压缩指令展开后仍显示原名和原长度。
-type Trace struct {
-	PC     uint64
-	Word   uint32
-	Name   string
-	RD     uint32
-	Length int
-	Dest   string // "x"、"f" 或空字符串
-}
-
-// next 默认顺序前进，只有跳转、分支和特权返回才改写它。
+// raw 保留故障时写入 tval 的原始编码，i 是展开压缩指令后的执行编码。
 type step struct {
 	*CPU
 	bus        Bus
-	i          instruction
-	next       uint64
-	trace      Trace
+	raw, i     instruction
+	next       uint64 // 默认顺序前进，分支、跳转和特权返回可改写
+	idle       bool   // WFI 让整机推进到下一次定时事件
 	writtenCSR uint32 // 显式写计数器时，本条指令不再自动加一
 }
 
 func (s *step) src1() uint64 { return s.X[s.i.rs1()] }
 func (s *step) src2() uint64 { return s.X[s.i.rs2()] }
 func (s *step) putX(value uint64) error {
-	s.writeX(s.i.rd(), value)
-	s.trace.Dest = "x"
+	if rd := s.i.rd(); rd != 0 {
+		s.X[rd] = value
+	}
 	return nil
 }
 
+// 先取低 16 位。压缩指令可能位于页末，提前读取下一页会误触发页错误。
 func (s *step) fetch() error {
-	pc := s.PC
-	s.trace.PC = pc
-	if pc&1 != 0 {
-		return fault(0, pc, "取指地址未对齐")
+	if s.PC&1 != 0 {
+		return fault(0, s.PC, "取指地址未对齐")
 	}
-	low, err := s.read(pc, 2, executePerm)
+	low, err := s.read(s.PC, 2, executePerm)
 	if err != nil {
 		return err
 	}
-	s.trace.Word = uint32(low)
-	s.trace.Length = 2
+	s.raw = instruction(low)
+	s.next = s.PC + 2
 	if low&3 != 3 {
-		s.trace.Name, s.i = expand(instruction(low))
-		if s.i == 0 {
-			return s.illegal()
-		}
+		s.i = expand(s.raw)
 		return nil
 	}
 	if low&31 == 31 {
 		return s.illegal()
 	}
-	high, err := s.read(pc+2, 2, executePerm)
+	high, err := s.read(s.next, 2, executePerm)
 	if err != nil {
 		return err
 	}
-	s.trace.Word |= uint32(high) << 16
-	s.trace.Length = 4
-	s.i = instruction(s.trace.Word)
+	s.raw |= instruction(high) << 16
+	s.i = s.raw
+	s.next += 2
 	return nil
 }
 
@@ -72,39 +59,29 @@ func (s *step) execute() error {
 	if err := s.fetch(); err != nil {
 		return err
 	}
-	op := decode(s.i)
-	if op == nil {
+	run := decode(s.i)
+	if run == nil {
 		return s.illegal()
 	}
-	if s.trace.Name == "" {
-		s.trace.Name = op.name
-	}
-	s.trace.RD = s.i.rd()
-	s.next = s.PC + uint64(s.trace.Length)
-	return op.execute(s)
+	return run(s)
 }
 
-// Step 只在成功执行后提交 PC。未配置陷阱入口时把异常交给调用方。
-func (c *CPU) Step(bus Bus) (Trace, error) {
+// Step 在指令边界优先响应中断。发生异常时由陷阱入口接管 PC，只有执行成功才增加指令计数。
+func (c *CPU) Step(bus Bus) (idle bool, err error) {
 	if irq := c.interrupt(); irq != nil {
-		trace := Trace{PC: c.PC, Name: "IRQ " + irq.Reason}
 		if !c.takeTrap(irq) {
-			return trace, irq
+			return false, irq
 		}
-		return trace, nil
+		return false, nil
 	}
-	if c.scratch == nil {
-		c.scratch = &step{}
-	}
-	s := c.scratch
+	s := &c.scratch
 	*s = step{CPU: c, bus: bus}
 	inhibit := c.CSR[mcountinhibit]
 	if err := s.execute(); err != nil {
 		if ex, ok := err.(*Exception); ok && c.takeTrap(ex) {
-			s.trace.Name = "TRAP " + ex.Reason
-			return s.trace, nil
+			return false, nil
 		}
-		return s.trace, err
+		return false, err
 	}
 	c.PC = s.next
 	if inhibit&1 == 0 && s.writtenCSR != mcycle {
@@ -113,5 +90,5 @@ func (c *CPU) Step(bus Bus) (Trace, error) {
 	if inhibit&4 == 0 && s.writtenCSR != minstret {
 		c.CSR[minstret]++
 	}
-	return s.trace, nil
+	return s.idle, nil
 }

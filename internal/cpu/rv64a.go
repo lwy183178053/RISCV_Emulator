@@ -2,28 +2,28 @@ package cpu
 
 // 单 hart 顺序执行，整个原子操作在一次 Step 中完成。aq/rl 不需要额外屏障。
 var atomicOps = []operation{
-	{"LR.W", 0xF9F0707F, 0x1000202F, lr(4)},
-	{"SC.W", 0xF800707F, 0x1800202F, sc(4)},
-	{"AMOSWAP.W", 0xF800707F, 0x0800202F, amo(4, swapOp)},
-	{"AMOADD.W", 0xF800707F, 0x0000202F, amo(4, add)},
-	{"AMOXOR.W", 0xF800707F, 0x2000202F, amo(4, xor)},
-	{"AMOAND.W", 0xF800707F, 0x6000202F, amo(4, and)},
-	{"AMOOR.W", 0xF800707F, 0x4000202F, amo(4, or)},
-	{"AMOMIN.W", 0xF800707F, 0x8000202F, amo(4, minOp)},
-	{"AMOMAX.W", 0xF800707F, 0xA000202F, amo(4, maxOp)},
-	{"AMOMINU.W", 0xF800707F, 0xC000202F, amo(4, minuOp)},
-	{"AMOMAXU.W", 0xF800707F, 0xE000202F, amo(4, maxuOp)},
-	{"LR.D", 0xF9F0707F, 0x1000302F, lr(8)},
-	{"SC.D", 0xF800707F, 0x1800302F, sc(8)},
-	{"AMOSWAP.D", 0xF800707F, 0x0800302F, amo(8, swapOp)},
-	{"AMOADD.D", 0xF800707F, 0x0000302F, amo(8, add)},
-	{"AMOXOR.D", 0xF800707F, 0x2000302F, amo(8, xor)},
-	{"AMOAND.D", 0xF800707F, 0x6000302F, amo(8, and)},
-	{"AMOOR.D", 0xF800707F, 0x4000302F, amo(8, or)},
-	{"AMOMIN.D", 0xF800707F, 0x8000302F, amo(8, minOp)},
-	{"AMOMAX.D", 0xF800707F, 0xA000302F, amo(8, maxOp)},
-	{"AMOMINU.D", 0xF800707F, 0xC000302F, amo(8, minuOp)},
-	{"AMOMAXU.D", 0xF800707F, 0xE000302F, amo(8, maxuOp)},
+	{0xF9F0707F, 0x1000202F, lr(4)},          // LR.W
+	{0xF800707F, 0x1800202F, sc(4)},          // SC.W
+	{0xF800707F, 0x0800202F, amo(4, swapOp)}, // AMOSWAP.W
+	{0xF800707F, 0x0000202F, amo(4, add)},    // AMOADD.W
+	{0xF800707F, 0x2000202F, amo(4, xor)},    // AMOXOR.W
+	{0xF800707F, 0x6000202F, amo(4, and)},    // AMOAND.W
+	{0xF800707F, 0x4000202F, amo(4, or)},     // AMOOR.W
+	{0xF800707F, 0x8000202F, amo(4, minOp)},  // AMOMIN.W
+	{0xF800707F, 0xA000202F, amo(4, maxOp)},  // AMOMAX.W
+	{0xF800707F, 0xC000202F, amo(4, minuOp)}, // AMOMINU.W
+	{0xF800707F, 0xE000202F, amo(4, maxuOp)}, // AMOMAXU.W
+	{0xF9F0707F, 0x1000302F, lr(8)},          // LR.D
+	{0xF800707F, 0x1800302F, sc(8)},          // SC.D
+	{0xF800707F, 0x0800302F, amo(8, swapOp)}, // AMOSWAP.D
+	{0xF800707F, 0x0000302F, amo(8, add)},    // AMOADD.D
+	{0xF800707F, 0x2000302F, amo(8, xor)},    // AMOXOR.D
+	{0xF800707F, 0x6000302F, amo(8, and)},    // AMOAND.D
+	{0xF800707F, 0x4000302F, amo(8, or)},     // AMOOR.D
+	{0xF800707F, 0x8000302F, amo(8, minOp)},  // AMOMIN.D
+	{0xF800707F, 0xA000302F, amo(8, maxOp)},  // AMOMAX.D
+	{0xF800707F, 0xC000302F, amo(8, minuOp)}, // AMOMINU.D
+	{0xF800707F, 0xE000302F, amo(8, maxuOp)}, // AMOMAXU.D
 }
 
 // 当前保留集覆盖整块 RAM。包括外部 RAM.Write 在内的任意写入都让保留失效。
