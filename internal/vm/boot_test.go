@@ -80,6 +80,10 @@ func TestInstallMenu(t *testing.T) {
 	if err = cmd.Wait(); err != nil {
 		t.Fatalf("%v\n%s", err, log.Bytes())
 	}
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		t.Fatal("关机时网卡未正常断开", err)
+	}
 	for _, want := range []string{"OpenSBI", "HART Count         : 4", "U-Boot", "virtio-net", "Scanning virtio 0:1", "Welcome to GRUB!", "grub>"} {
 		if !bytes.Contains(log.Bytes(), []byte(want)) {
 			t.Fatalf("缺少 %q\n%s", want, log.Bytes())

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
@@ -69,9 +70,14 @@ func run(m *machine.Machine, input <-chan []byte, network *network) error {
 	var events chan netEvent
 	if network != nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		defer cancel()
 		events = make(chan netEvent, 64)
-		go network.connect(ctx, events)
+		var link sync.WaitGroup
+		link.Go(func() { network.connect(ctx, events) })
+		// 关机和重启前等网卡关闭连接，避免宿主机强行重置 TCP。
+		defer func() {
+			cancel()
+			link.Wait()
+		}()
 	}
 
 	for !m.Stopped {

@@ -78,7 +78,8 @@ func serveLink(ctx context.Context, conn net.Conn, events chan<- netEvent) {
 	}
 	deliver(netEvent{tx: tx})
 	defer deliver(netEvent{})
-	for ctx.Err() == nil {
+	// 取消时 writeFrames 关闭连接，让阻塞中的 ReadFull 一起返回。
+	for {
 		var size [4]byte
 		if _, err := io.ReadFull(conn, size[:]); err != nil {
 			return
