@@ -13,13 +13,14 @@ import (
 
 // 每台虚拟机有自己的配置、固件和磁盘。路径都相对于该机目录。
 type config struct {
-	Model          string `json:"model"`
-	Cores          int    `json:"cores"`
-	ThreadsPerCore int    `json:"threads_per_core"`
-	MemoryMiB      int    `json:"memory_mib"`
-	OpenSBI        string `json:"opensbi"`
-	UBoot          string `json:"uboot"`
-	Disks          []disk `json:"disks"`
+	Model          string   `json:"model"`
+	Cores          int      `json:"cores"`
+	ThreadsPerCore int      `json:"threads_per_core"`
+	MemoryMiB      int      `json:"memory_mib"`
+	OpenSBI        string   `json:"opensbi"`
+	UBoot          string   `json:"uboot"`
+	Network        *network `json:"network,omitempty"`
+	Disks          []disk   `json:"disks"`
 }
 
 type disk struct {
@@ -36,6 +37,7 @@ func loadConfig(dir *os.Root) (config, error) {
 	}
 	data, err := readSmall(dir, "config.json")
 	if os.IsNotExist(err) {
+		cfg.Network = newNetwork()
 		data, _ = json.MarshalIndent(cfg, "", "  ")
 		return cfg, writeNew(dir, "config.json", append(data, '\n'))
 	}

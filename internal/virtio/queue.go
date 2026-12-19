@@ -9,6 +9,8 @@ import (
 
 const maxQueue = 128
 
+type request func([]buffer) (uint32, error)
+
 // split virtqueue 在客户机 RAM 中有三个区域，地址由驱动通过 MMIO 写入。
 type queue struct {
 	size              uint32
@@ -49,9 +51,9 @@ func (q *queue) chain(ram *memory.RAM, table []byte, id uint16) ([]buffer, error
 	return nil, fmt.Errorf("VirtIO 描述符链循环")
 }
 
-// 驱动通知一次，设备处理当前可用的全部请求。设备完成后再更新 used.idx。
-func (b *Block) notify(ram *memory.RAM) error {
-	q := &b.regs.queue
+// 磁盘和发送队列一次处理全部请求。网卡每收到一帧只取一条接收链。
+func (d *Device) consume(ram *memory.RAM, index uint32, limit int, handle request) error {
+	q := &d.regs.queues[index]
 	size := uint64(q.size)
 	if !q.ready || size == 0 || size > maxQueue || size&(size-1) != 0 || q.desc%16 != 0 || q.avail%2 != 0 || q.used%4 != 0 {
 		return fmt.Errorf("无效的 VirtIO 队列配置")
@@ -72,14 +74,15 @@ func (b *Block) notify(ram *memory.RAM) error {
 	if uint64(end-q.next) > size {
 		return fmt.Errorf("VirtIO 可用请求数超过队列容量")
 	}
-	for q.next != end {
+	for q.next != end && limit > 0 {
+		limit--
 		slot := uint64(q.next) % size
 		id := le.Uint16(avail[4+slot*2:])
 		chain, err := q.chain(ram, table, id)
 		if err != nil {
 			return err
 		}
-		n, err := b.request(chain)
+		n, err := handle(chain)
 		if err != nil {
 			return err
 		}
@@ -89,7 +92,7 @@ func (b *Block) notify(ram *memory.RAM) error {
 		le.PutUint16(used[2:], q.next)
 		ram.Writes++ // DMA 也会使 LR/SC 保留失效
 		if le.Uint16(avail)&1 == 0 {
-			b.regs.interrupt |= 1
+			d.regs.interrupt |= irqUsed
 		}
 	}
 	return nil

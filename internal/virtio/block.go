@@ -1,4 +1,4 @@
-// Package virtio 实现 VirtIO 1.x 的 MMIO 接口和单队列块设备。
+// Package virtio 实现 VirtIO 1.x 的 MMIO 接口、块设备和有线网卡。
 package virtio
 
 import (
@@ -19,14 +19,12 @@ const (
 )
 
 type Block struct {
-	Base      uint64
-	IRQ       uint32
+	Device
 	Serial    string
 	ReadOnly  bool
 	SizeBytes uint64
 	file      *os.File
 	info      os.FileInfo
-	regs      registers
 }
 
 func NewBlock(f *os.File, readOnly bool) (*Block, error) {
@@ -39,12 +37,20 @@ func NewBlock(f *os.File, readOnly bool) (*Block, error) {
 		f.Close()
 		return nil, fmt.Errorf("%s 需要是 512 字节对齐的非空原始磁盘文件", f.Name())
 	}
-	return &Block{file: f, info: info, SizeBytes: uint64(info.Size()), ReadOnly: readOnly}, nil
+	b := &Block{file: f, info: info, SizeBytes: uint64(info.Size()), ReadOnly: readOnly}
+	b.id = 2
+	b.features = 1<<2 | 1<<9 // SEG_MAX、FLUSH
+	if readOnly {
+		b.features |= 1 << 5
+	}
+	le.PutUint64(b.config[:], b.SizeBytes/sectorSize)
+	le.PutUint32(b.config[12:], maxQueue-2)
+	b.handlers = []request{b.request}
+	return b, nil
 }
 
 func (b *Block) SameFile(other *Block) bool { return os.SameFile(b.info, other.info) }
 func (b *Block) Close() error               { return b.file.Close() }
-func (b *Block) Interrupt() bool            { return b.regs.interrupt != 0 }
 
 // 一次请求依次包含头、零个或多个数据缓冲和末尾的状态字节。
 func (b *Block) request(chain []buffer) (uint32, error) {

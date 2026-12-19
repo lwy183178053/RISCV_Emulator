@@ -115,10 +115,13 @@ func (m *Machine) DeviceTree() []byte {
 	t.Cells("interrupt-parent", 2)
 	t.Cells("interrupts", rtcIRQ)
 	t.End()
-	for _, disk := range m.Disks {
-		node("virtio_mmio", disk.Base, virtioSize, "virtio,mmio")
+	for _, d := range m.devices {
+		if d == nil {
+			continue
+		}
+		node("virtio_mmio", d.Base, virtioSize, "virtio,mmio")
 		t.Cells("interrupt-parent", 2)
-		t.Cells("interrupts", disk.IRQ)
+		t.Cells("interrupts", d.IRQ)
 		t.End()
 	}
 	// OpenSBI 用这个 SiFive 寄存器处理关机和复位。

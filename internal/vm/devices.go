@@ -10,6 +10,11 @@ import (
 
 // 安装介质来自命令行，只参与首次上电。配置里的第一块盘始终是系统盘。
 func (cfg config) attach(m *machine.Machine, dir *os.Root, media string) (err error) {
+	if cfg.Network != nil {
+		if err := cfg.Network.attach(m); err != nil {
+			return err
+		}
+	}
 	if media != "" {
 		if strings.HasSuffix(strings.ToLower(media), ".gz") {
 			return fmt.Errorf("请先解压安装镜像")

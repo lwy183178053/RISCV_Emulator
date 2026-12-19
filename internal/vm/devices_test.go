@@ -64,7 +64,7 @@ func TestInstallDisks(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b := m.Disks[0], m.Disks[1]
-	if !a.ReadOnly || b.ReadOnly || b.SizeBytes != 16<<30 || a.Serial == b.Serial || a.IRQ == b.IRQ {
+	if !a.ReadOnly || b.ReadOnly || b.SizeBytes != 16<<30 || a.Serial == b.Serial || a.IRQ == b.IRQ || m.Net == nil || m.Net.IRQ != 9 {
 		t.Fatal("安装盘和空白目标盘配置错误")
 	}
 	second := machine.New(64, 1, 1)

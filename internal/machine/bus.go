@@ -12,6 +12,8 @@ const (
 	clintSize  = 0x10000
 	plicSize   = 0x200000 + 2*MaxHarts*0x1000
 	uartSize   = 0x100
+	maxDisks   = 8
+	virtioBase = 0x10001000
 	virtioSize = 0x1000 // 每个 VirtIO 设备占一个 4 KiB 寄存器窗口
 )
 
@@ -22,10 +24,16 @@ type Bus struct {
 	CLINT     CLINT
 	RTC       RTC
 	PLIC      PLIC
-	Disks     []*virtio.Block
-	ioChanged bool // MMIO 读写都可能改变设备中断线
+	devices   [maxDisks + 1]*virtio.Device // 前八个槽位接磁盘，最后一个接网卡
+	ioChanged bool                         // MMIO 读写都可能改变设备中断线
 	Stopped   bool
 	Reboot    bool
+}
+
+func (b *Bus) attach(slot int, d *virtio.Device) {
+	d.Base = virtioBase + uint64(slot)*virtioSize
+	d.IRQ = uint32(slot + 1)
+	b.devices[slot] = d
 }
 
 func (b *Bus) Read(addr uint64, size int) (uint64, error) {
@@ -62,9 +70,9 @@ func (b *Bus) mmio(addr uint64, size int, v uint64, write bool) (uint64, error) 
 		}
 		return 0, nil
 	}
-	for _, disk := range b.Disks {
-		if addr-disk.Base < virtioSize {
-			return disk.Access(&b.RAM, addr-disk.Base, size, uint32(v), write)
+	if slot := (addr - virtioBase) / virtioSize; slot < uint64(len(b.devices)) {
+		if d := b.devices[slot]; d != nil {
+			return d.Access(&b.RAM, addr-d.Base, size, uint32(v), write)
 		}
 	}
 	return 0, fmt.Errorf("未映射地址或访问宽度错误 %#x (%d 字节)", addr, size)

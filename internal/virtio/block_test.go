@@ -46,14 +46,15 @@ func TestBlock(t *testing.T) {
 	}
 	defer ro.Close()
 	_, status := ro.transfer(blkOut, 0, parts)
-	if status != ioError || ro.features()&(1<<5) == 0 || ro.SizeBytes != 2*sectorSize {
+	if status != ioError || ro.features&(1<<5) == 0 || ro.SizeBytes != 2*sectorSize {
 		t.Fatal("只读属性或写保护错误")
 	}
 
 	// 通过只读设备的队列读回。三个描述符依次指向请求头、数据和状态字节。
 	ram := &memory.RAM{Data: make([]byte, 1024)}
 	q := queue{size: 4, ready: true, avail: 64, used: 80}
-	ro.regs.queue = q
+	ro.regs.queues[0] = q
+	ro.regs.status = 4
 	table := []struct {
 		addr        uint64
 		size        uint32
@@ -66,7 +67,7 @@ func TestBlock(t *testing.T) {
 	ram.Data[128] = blkIn
 	ram.Data[136] = 1 // 请求扇区号
 	ram.Data[144] = 255
-	if err := ro.notify(ram); err != nil {
+	if _, err := ro.Access(ram, 0x50, 4, 0, true); err != nil {
 		t.Fatal(err)
 	}
 	if ram.Data[144] != ok || ram.Data[q.used+2] != 1 || !ro.Interrupt() || !bytes.Equal(ram.Data[512:], want) {

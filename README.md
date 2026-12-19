@@ -1,6 +1,6 @@
 # RISCV_Emulator
 
-用 Go 实现的 RV64GC 计算机，支持多核、每核多线程、Sv39、串口和 VirtIO 磁盘。启动顺序为 OpenSBI → U-Boot → GRUB → Linux → Ubuntu Server。Go 生成设备树，GRUB 从盘上加载内核和 initrd。
+用 Go 实现的 RV64GC 计算机，支持多核、每核多线程、Sv39、串口、VirtIO 磁盘和有线网卡。启动顺序为 OpenSBI → U-Boot → GRUB → Linux → Ubuntu Server。Go 生成设备树，GRUB 从盘上加载内核和 initrd。
 
 ## 启动一台虚拟机
 
@@ -14,7 +14,7 @@ go run . vms/ubuntu
 
 ```text
 vms/ubuntu/
-├── config.json      型号、核心数、每核线程数、内存、固件路径、磁盘列表
+├── config.json      型号、核心数、每核线程数、内存、固件、网卡和磁盘
 ├── fw_dynamic.bin   OpenSBI
 ├── u-boot.bin       U-Boot
 └── system.img       虚拟硬盘，装有 GPT、EFI 分区和 Ubuntu
@@ -41,6 +41,16 @@ go run . vms/ubuntu images/jammy-live-server-riscv64.raw
 go run . vms/lab images/jammy-live-server-riscv64.raw
 go run . vms/lab
 ```
+
+## 让多台虚拟机联网
+
+在项目根目录另开一个终端运行路由器，同一组虚拟机只需启动一次。
+
+```powershell
+go run -C router .
+```
+
+各台虚拟机仍用 `go run . 虚拟机目录` 启动。新建机器会分配独立 MAC，Ubuntu 用 DHCP 获得 IPv4 地址。路由器提供局域网互通、DNS 和出站 NAT。未运行路由器时网线处于断开状态。旧机器如何添加网卡、怎样配置固定 IP，见[虚拟网络](doc/虚拟网络.md)。
 
 ## 阅读与验证
 

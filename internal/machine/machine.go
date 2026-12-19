@@ -25,6 +25,8 @@ type Machine struct {
 	Model          string
 	Harts          []Hart
 	ThreadsPerCore int
+	Disks          []*virtio.Block
+	Net            *virtio.Net
 	Bus
 }
 
@@ -55,7 +57,7 @@ func New(ramSize, cores, threadsPerCore int) *Machine {
 // AttachDisk 接管已打开的文件，失败时也会关闭它。
 func (m *Machine) AttachDisk(file *os.File, readOnly bool) error {
 	n := len(m.Disks)
-	if n >= 8 {
+	if n >= maxDisks {
 		file.Close()
 		return fmt.Errorf("最多接入 8 块 VirtIO 磁盘")
 	}
@@ -69,18 +71,23 @@ func (m *Machine) AttachDisk(file *os.File, readOnly bool) error {
 			return fmt.Errorf("重复接入同一个磁盘文件 %s", file.Name())
 		}
 	}
-	disk.Base = 0x10001000 + uint64(n)*virtioSize
-	disk.IRQ = uint32(n + 1)
+	m.attach(n, &disk.Device)
 	disk.Serial = fmt.Sprintf("MyRV64-disk%d", n)
 	m.Disks = append(m.Disks, disk)
 	return nil
 }
 
 func (m *Machine) CloseDisks() {
-	for _, disk := range m.Disks {
+	for i, disk := range m.Disks {
 		disk.Close()
+		m.devices[i] = nil
 	}
 	m.Disks = nil
+}
+
+func (m *Machine) AttachNet(mac [6]byte) {
+	m.Net = virtio.NewNet(mac)
+	m.attach(maxDisks, &m.Net.Device)
 }
 
 // 先汇总外设中断，CPU 在执行下一条指令前决定是否进入中断处理程序。
@@ -92,9 +99,9 @@ func (m *Machine) signals(id int) {
 	if m.RTC.interrupt(m.CLINT.MTime) {
 		m.PLIC.raise(rtcIRQ)
 	}
-	for _, disk := range m.Disks {
-		if disk.Interrupt() {
-			m.PLIC.raise(disk.IRQ)
+	for _, d := range m.devices {
+		if d != nil && d.Interrupt() {
+			m.PLIC.raise(d.IRQ)
 		}
 	}
 	var externalM, externalS bool
@@ -111,7 +118,7 @@ func (m *Machine) Run(quantum int) (idleTicks uint64, err error) {
 		h := &m.Harts[id]
 		for i := range quantum {
 			h.Time = m.CLINT.MTime
-			// 键盘只在轮次之间输入。轮内只有 MMIO、定时器或 RTC 能改变外设中断。
+			// 键盘与网卡只在轮次之间输入。轮内只有 MMIO、定时器或 RTC 能改变外设中断。
 			if i == 0 || m.ioChanged || m.RTC.armed || h.Time == m.CLINT.MTimeCmp[id] || h.Time == 0 {
 				m.signals(id)
 			}

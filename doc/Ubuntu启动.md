@@ -52,6 +52,7 @@ cat /proc/1/comm
   "memory_mib": 4096,
   "opensbi": "fw_dynamic.bin",
   "uboot": "u-boot.bin",
+  "network": { "mac": "02:52:56:64:00:10", "router_port": 26050 },
   "disks": [
     { "file": "system.img", "size_gib": 16 }
   ]
@@ -62,6 +63,7 @@ cat /proc/1/comm
 - `cores` 指定核心数，`threads_per_core` 指定每核硬件线程数。两项默认为 1，必须是正整数，乘积最多为 32。
 - `memory_mib` 是 RAM 容量，以 MiB 为单位。配置允许 64 到 65536，Ubuntu 安装建议使用默认的 4096。多台同时运行时要考虑宿主机可用内存。
 - `opensbi` 和 `uboot` 指向目录内的固件。默认文件首次从项目 `firmware/` 复制，之后优先使用该机自己的副本。
+- `network` 接入一张 VirtIO 有线网卡。新建时自动生成独立 MAC，上面只是一组示例值。省略该项或设为 `null` 就不安装网卡。详见[虚拟网络](虚拟网络.md)。
 - `disks` 按顺序接入 VirtIO 磁盘。第一项是可写系统盘。安装时创建它，平时只打开已有文件。`size_gib` 只在创建时使用，改数字不会缩放已有硬盘或分区。
 - 再加一项 `{"file":"data.img","size_gib":4}` 可接入第二块盘。文件不存在时会新建空白盘，需在客机内分区和格式化。已有镜像只需填 `file`，要只读挂载则加 `"read_only":true`。
 
@@ -140,7 +142,7 @@ go run . vms/ubuntu images/jammy-live-server-riscv64.raw
 | `vdc` | 可选的配置内第二块磁盘 | 由配置决定，例如只读的 NoCloud 自动安装配置盘 |
 
 1. 在 GRUB 菜单选择 **Try or Install Ubuntu Server**。安装盘为只读，U-Boot 尝试写入 `ubootefi.var` 时可能提示 `Failed to persist EFI variables`。如果随后出现 GRUB 菜单，可以继续。
-2. 在串口使用 [Ubuntu Server 官方安装程序](https://discourse.ubuntu.com/t/ubuntu-installation-on-a-risc-v-virtual-machine-using-a-server-install-image-and-qemu/27636)。机器没有网卡，按离线方式安装。推荐 Ubuntu Server (minimized)，可减少写盘量。
+2. 等待串口中的 [Ubuntu Server 官方安装程序](https://discourse.ubuntu.com/t/ubuntu-installation-on-a-risc-v-virtual-machine-using-a-server-install-image-and-qemu/27636) 显示 `Serial` 界面。选 `Continue in rich mode` 或 `Continue in basic mode` 后选择语言。本机用原版安装盘测试时，约 1 小时 31 分钟到达语言选择页，后面仍需等待安装。已启动路由器时可选择 DHCP，也可以离线安装。推荐 Ubuntu Server (minimized)，可减少写盘量。
 3. 选择 **16 GiB 的新盘**。选择整盘安装并取消 LVM，可得到简单的 GPT、EFI 系统分区和 ext4 根分区。核对目标和分区摘要后再确认写入。
 4. 设置用户名、主机名和密码。安装完成后按屏幕提示重启。模拟器收到重启请求后会断开由第二个参数指定的安装盘，保留配置中的磁盘。若选关机，则下次直接执行 `go run .`。
 
@@ -148,7 +150,7 @@ go run . vms/ubuntu images/jammy-live-server-riscv64.raw
 
 ## 更新内核
 
-这台机器还没有虚拟网卡。可以在宿主机用[更新盘脚本](../tools/prepare-kernel.sh)从 Ubuntu 的 jammy-updates 仓库下载配套的 RISC-V 内核和模块。脚本使用临时 APT 配置和 Ubuntu 归档密钥，创建一块 256 MiB 的 ext4 数据盘。需要 Ubuntu 的 apt、ubuntu-keyring、ca-certificates 及 e2fsprogs。
+离线时，可以在宿主机用[更新盘脚本](../tools/prepare-kernel.sh)从 Ubuntu 的 jammy-updates 仓库下载配套的 RISC-V 内核和模块。脚本使用临时 APT 配置和 Ubuntu 归档密钥，创建一块 256 MiB 的 ext4 数据盘。需要 Ubuntu 的 apt、ubuntu-keyring、ca-certificates 及 e2fsprogs。
 
 先在客机中关机，备份重要文件，然后在宿主机执行。
 
@@ -205,6 +207,7 @@ CPU 取指、加载或存储
         ├─ 0x0C000000   PLIC 外部中断控制器
         ├─ 0x10000000   UART 串口，IRQ 10
         ├─ 0x10001000   第一块 VirtIO 磁盘，IRQ 1
+        ├─ 0x10009000   VirtIO 有线网卡，IRQ 9
         └─ 0x80000000   RAM 起点
 ```
 
@@ -226,7 +229,7 @@ RTC 在开机时读取宿主机时间，之后按虚拟时间走时。每执行�
 
 [U-Boot 的倒计时](https://docs.u-boot.org/en/latest/usage/environment.html#list-of-environment-variables)由设备树设为 0，GRUB 的等待时间由系统盘决定，若已设为 0 会自动进入内核。
 
-模拟器在上电时给每个 hart 接好总线。[取指和译码](../internal/cpu/step.go)会复用当前可执行页和译码结果，每次执行前仍从 RAM 读取实际机器码。执行 `SFENCE.VMA`、切换页表或修改 PMP 权限时，执行页随 TLB 一同失效。外设中断线在切换 hart、访问设备和定时器到期时重新采样，CPU 每一步仍检查待处理中断。
+模拟器在上电时给每个 hart 接好总线。[取指和译码](../internal/cpu/step.go)会复用当前可执行页和译码结果，每次执行前仍从 RAM 读取实际机器码。执行 `SFENCE.VMA`、切换页表或修改 PMP 权限时，执行页随 TLB 一同失效。外设中断线在每轮开始、访问设备和定时器到期时重新采样，CPU 每一步仍检查待处理中断。
 
 ### 启动耗时实测
 

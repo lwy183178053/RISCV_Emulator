@@ -6,41 +6,50 @@ import (
 	"github.com/lwy183178053/RISCV_Emulator/internal/memory"
 )
 
+const (
+	driverOK   = 1 << 2 // 驱动已完成初始化
+	featuresOK = 1 << 3 // 请求确认协商的特性
+	irqUsed    = 1      // 队列中有已完成的请求
+	irqConfig  = 2      // 设备配置发生改变
+)
+
+// 磁盘和网卡共享 MMIO 寄存器及队列处理，只定义各自的配置和请求。
+type Device struct {
+	Base         uint64
+	IRQ          uint32
+	id, features uint32
+	config       [64]byte
+	generation   uint32
+	handlers     []request // 按队列编号排列。接收队列由外部数据触发。
+	regs         registers
+}
+
+func (d *Device) Interrupt() bool { return d.regs.interrupt != 0 }
+
 type registers struct {
 	featureSel, driverSel, queueSel uint32
 	driver                          [2]uint32
 	status, interrupt               uint32
-	queue                           queue
+	queues                          [2]queue
 }
 
-func (b *Block) features() uint32 {
-	flags := uint32(1<<2 | 1<<9) // SEG_MAX、FLUSH
-	if b.ReadOnly {
-		flags |= 1 << 5
-	}
-	return flags
-}
-
-// MMIO 寄存器宽 32 位，0x100 之后为按字节编址的块设备配置。
-func (b *Block) Access(ram *memory.RAM, offset uint64, size int, v uint32, write bool) (uint64, error) {
+// MMIO 寄存器宽 32 位，0x100 之后为按字节编址的设备配置。
+func (d *Device) Access(ram *memory.RAM, offset uint64, size int, v uint32, write bool) (uint64, error) {
 	if offset >= 0x100 {
 		if write || size != 1 && size != 2 && size != 4 && size != 8 || offset > 0x140-uint64(size) {
 			return 0, fmt.Errorf("无效的 VirtIO 配置访问 %#x", offset)
 		}
-		var config [64]byte
-		le.PutUint64(config[:], b.SizeBytes/sectorSize)
-		le.PutUint32(config[12:], maxQueue-2)
 		var value uint64
 		for i := range size {
-			value |= uint64(config[offset-0x100+uint64(i)]) << (8 * i)
+			value |= uint64(d.config[offset-0x100+uint64(i)]) << (8 * i)
 		}
 		return value, nil
 	}
 	if size != 4 || offset%4 != 0 {
 		return 0, fmt.Errorf("VirtIO 寄存器要求对齐的 32 位访问")
 	}
-	r := &b.regs
-	q := &r.queue
+	r := &d.regs
+	count := uint32(len(d.handlers))
 	if !write {
 		switch offset {
 		case 0:
@@ -48,28 +57,30 @@ func (b *Block) Access(ram *memory.RAM, offset uint64, size int, v uint32, write
 		case 4:
 			return 2, nil
 		case 8:
-			return 2, nil // 块设备
+			return uint64(d.id), nil
 		case 12:
 			return 0x34365652, nil // "RV64"
 		case 0x10:
 			if r.featureSel == 0 {
-				return uint64(b.features()), nil
+				return uint64(d.features), nil
 			}
 			if r.featureSel == 1 {
 				return 1, nil // VIRTIO_F_VERSION_1
 			}
 		case 0x34:
-			if r.queueSel == 0 {
+			if r.queueSel < count {
 				return maxQueue, nil
 			}
 		case 0x44:
-			if r.queueSel == 0 && q.ready {
+			if r.queueSel < count && r.queues[r.queueSel].ready {
 				return 1, nil
 			}
 		case 0x60:
 			return uint64(r.interrupt), nil
 		case 0x70:
 			return uint64(r.status), nil
+		case 0xfc:
+			return uint64(d.generation), nil
 		}
 		return 0, nil
 	}
@@ -85,8 +96,8 @@ func (b *Block) Access(ram *memory.RAM, offset uint64, size int, v uint32, write
 	case 0x30:
 		r.queueSel = v
 	case 0x50:
-		if v == 0 && r.status&4 != 0 {
-			return 0, b.notify(ram)
+		if v < count && r.status&driverOK != 0 && d.handlers[v] != nil {
+			return 0, d.consume(ram, v, maxQueue, d.handlers[v])
 		}
 	case 0x64:
 		r.interrupt &^= v
@@ -95,14 +106,15 @@ func (b *Block) Access(ram *memory.RAM, offset uint64, size int, v uint32, write
 			*r = registers{}
 			return 0, nil
 		}
-		if v&8 != 0 && (r.driver[1] != 1 || r.driver[0]&^b.features() != 0) {
-			v &^= 8
+		if v&featuresOK != 0 && (r.driver[1] != 1 || r.driver[0]&^d.features != 0) {
+			v &^= featuresOK
 		}
 		r.status = v
 	default:
-		if r.queueSel != 0 {
+		if r.queueSel >= count {
 			return 0, nil
 		}
+		q := &r.queues[r.queueSel]
 		switch offset {
 		case 0x38:
 			q.size = v
