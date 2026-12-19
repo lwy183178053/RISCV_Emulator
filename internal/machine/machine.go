@@ -121,9 +121,10 @@ func (m *Machine) Run(quantum int) (idleTicks uint64, err error) {
 			// 键盘与网卡只在轮次之间输入。轮内只有 MMIO、定时器或 RTC 能改变外设中断。
 			if i == 0 || m.ioChanged || m.RTC.armed || h.Time == m.CLINT.MTimeCmp[id] || h.Time == 0 {
 				m.signals(id)
-			}
-			if h.waiting && h.EnabledInterrupts() == 0 {
-				break
+				// WFI 会结束当前轮。下轮重新采样中断后再判断能否唤醒。
+				if h.waiting && h.EnabledInterrupts() == 0 {
+					break
+				}
 			}
 			h.waiting, err = h.Step()
 			if err != nil {

@@ -20,14 +20,16 @@ type CPU struct {
 	X    [32]uint64 // 整数寄存器 x0～x31，x0 始终读作 0
 	F    [32]uint64 // 浮点寄存器 f0～f31，保存单精度和双精度的原始位
 
-	// CSR 地址有 12 位。这里按地址预留槽位，部分地址无效或共享状态。
-	CSR         [4096]uint64
 	scratch     step // 本 hart 复用的单步临时变量
 	tlb         [256]translation
 	code        codePage
 	decoded     [1024]decoded
 	seip        bool        // PLIC 的 S 级外部中断线，与 mip.SEIP 软件位分开
 	reservation reservation // LR 建立，SC 消耗
+
+	// 12 位 CSR 地址预留 4096 个槽位，部分地址无效或共享状态。
+	// 大数组放在末尾，让每步都用到的字段靠近一些。
+	CSR [4096]uint64
 }
 
 // Reset 保留 hart 编号，上电时一次性接好总线，以后每条指令都使用它。

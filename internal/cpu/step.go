@@ -30,10 +30,10 @@ func (s *step) putX(value uint64) error {
 	return nil
 }
 
-// 保存当前可执行页的 RAM 视图。写入和 DMA 修改原内存后，取指能立即看到。
+// 只保存指向完整 4 KiB 页的指针，不复制数据。CPU 或 DMA 改写 RAM 后取指立即可见。
 type codePage struct {
 	tag  uint64
-	data []byte
+	data *[pageSize]byte
 }
 
 func (s *step) mapCode(page, tag uint64) {
@@ -42,7 +42,7 @@ func (s *step) mapCode(page, tag uint64) {
 		return
 	}
 	if data, err := s.bus.Range(pa, pageSize); err == nil {
-		s.code = codePage{tag, data}
+		s.code = codePage{tag, (*[pageSize]byte)(data)}
 	}
 }
 
