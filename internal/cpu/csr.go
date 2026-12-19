@@ -153,7 +153,7 @@ func (c *CPU) readCSR(addr uint32) (uint64, bool) {
 			return c.CSR[minstret], true
 		}
 		if addr == timeCSR {
-			return c.clock, true
+			return c.Time, true
 		}
 		return c.CSR[mcycle], true
 	case stvec, scounteren, sscratch, sepc, scause, stval,
@@ -166,7 +166,7 @@ func (c *CPU) readCSR(addr uint32) (uint64, bool) {
 func (c *CPU) writeCSR(addr uint32, v uint64) {
 	if addr == pmpcfg0 || addr == pmpcfg2 || addr >= pmpaddr0 && addr < pmpaddr0+pmpCount {
 		c.writePMP(addr, v)
-		clear(c.tlb[:])
+		c.flushTLB()
 		return
 	}
 	switch addr {
@@ -177,7 +177,7 @@ func (c *CPU) writeCSR(addr uint32, v uint64) {
 		if v>>60 != 0 && v>>60 != 8 {
 			return
 		}
-		clear(c.tlb[:])
+		c.flushTLB()
 	case fflags, frm, fcsr:
 		if addr == fflags {
 			v = c.CSR[fcsr]&0xe0 | v&31

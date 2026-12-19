@@ -21,6 +21,11 @@ type translation struct {
 	tag, page uint64
 }
 
+func (c *CPU) flushTLB() {
+	clear(c.tlb[:])
+	c.code = codePage{}
+}
+
 func accessCode(perm byte) uint64 {
 	if perm == executePerm {
 		return 1
@@ -44,26 +49,26 @@ func pageFault(perm byte, addr uint64) error {
 
 func (s *step) resolve(addr uint64, size int, perm byte) (uint64, error) {
 	priv := s.effective(perm)
-	pa := addr
+	// Bare 模式也要检查 PMP，固件和引导器可以复用整页的权限结果。
+	// 用页内偏移的低 7 位区分访问类型、有效特权级、SUM 和 MXR。
+	tag := addr&^pageMask | uint64(perm) | uint64(priv)<<3 | (s.CSR[mstatus]&(sum|mxr))>>13
+	entry := &s.tlb[(addr>>12^uint64(perm)<<5)&255]
+	if entry.tag == tag {
+		return entry.page | addr&pageMask, nil
+	}
+	page := addr &^ pageMask
 	if priv != ModeM && s.CSR[satp]>>60 == 8 {
-		// 页内低 12 位不用参与匹配，借来放权限标签。perm 非零，空条目永远不会命中。
-		tag := addr&^pageMask | uint64(perm) | uint64(priv)<<3 | (s.CSR[mstatus]&(sum|mxr))>>14
-		entry := &s.tlb[(addr>>12^uint64(perm)<<5)&255]
-		if entry.tag == tag {
-			return entry.page | addr&pageMask, nil
-		}
-		page, err := s.walk(addr, perm, priv)
+		var err error
+		page, err = s.walk(addr, perm, priv)
 		if err != nil {
 			return 0, err
 		}
-		pa = page | addr&pageMask
-		// 只有整页通过 PMP 才缓存。PMP 更新时也会清空 TLB。
-		if s.allowed(page, pageSize, perm, priv) {
-			*entry = translation{tag, page}
-			return pa, nil
-		}
 	}
-	if !s.allowed(pa, size, perm, priv) {
+	pa := page | addr&pageMask
+	// 只有整页通过 PMP 才缓存。更新 PMP 或 satp 时清空 TLB。
+	if s.allowed(page, pageSize, perm, priv) {
+		*entry = translation{tag, page}
+	} else if !s.allowed(pa, size, perm, priv) {
 		return 0, fault(accessCode(perm), addr, "PMP 拒绝访问")
 	}
 	return pa, nil

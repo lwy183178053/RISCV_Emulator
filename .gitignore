@@ -1,10 +1,10 @@
-# Local firmware and disk images
+# Local virtual machines, firmware and disk images
+/vms/
 /firmware/*.bin
 /firmware/*.elf
 /firmware/*.tar.xz
-/images/ubuntu-Image
-/images/busybox.cpio
 /images/*.img
+/images/*.raw
 /images/*.img.gz
 /images/*.img.xz
 /images/*.iso

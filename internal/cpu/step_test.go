@@ -8,11 +8,12 @@ import (
 
 func setup() (*CPU, *memory.RAM) {
 	c := &CPU{}
-	c.Reset(0x80000000)
+	r := &memory.RAM{Base: 0x80000000, Data: make([]byte, 512)}
+	c.Reset(r.Base, r)
 	// 这些指令测试没有固件，代替 M 模式固件开放全部地址供 S/U 访问。
 	c.writeCSR(pmpaddr0, ^uint64(0))
 	c.writeCSR(pmpcfg0, 0x1f)
-	return c, &memory.RAM{Base: c.PC, Data: make([]byte, 512)}
+	return c, r
 }
 
 func runWord(t *testing.T, c *CPU, r *memory.RAM, code uint64) {
@@ -20,7 +21,7 @@ func runWord(t *testing.T, c *CPU, r *memory.RAM, code uint64) {
 	if err := r.Write(c.PC, 4, code); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := c.Step(r); err != nil {
+	if _, err := c.Step(); err != nil {
 		t.Fatalf("%#x: %v", code, err)
 	}
 }
@@ -37,12 +38,30 @@ func TestFetch(t *testing.T) {
 		t.Fatal("压缩跳转地址错误")
 	}
 	c.PC = r.Base + 1
-	_, err := c.Step(r)
+	_, err := c.Step()
 	requireFault(t, err, 0, c.PC)
 	c.PC = r.Base + uint64(len(r.Data)) - 2
 	r.Write(c.PC, 2, 0x13)
-	_, err = c.Step(r)
+	_, err = c.Step()
 	requireFault(t, err, 1, c.PC+2)
+}
+
+func TestInstructionPage(t *testing.T) {
+	c, ram := setup()
+	ram.Data = make([]byte, pageSize)
+	c.Priv = ModeS
+	// 同一地址先后写入 ADDI、C.NOP，不能沿用旧译码和旧指令长度。
+	runWord(t, c, ram, 0x00100093)
+	c.PC = ram.Base
+	runWord(t, c, ram, 0x00200093)
+	c.PC = ram.Base
+	runWord(t, c, ram, 1)
+	if c.X[1] != 2 || c.PC != ram.Base+2 {
+		t.Fatal("代码改写后应重新译码")
+	}
+	c.writeCSR(pmpcfg0, 0x1b) // 去掉执行权限，原来的可执行页必须失效。
+	_, err := c.Step()
+	requireFault(t, err, 1, c.PC)
 }
 
 func TestWordAndMultiply(t *testing.T) {
@@ -73,7 +92,7 @@ func TestAtomic(t *testing.T) {
 		if i == 4 {
 			r.Write(c.X[1], 4, 9) // 模拟 LR 和 SC 之间发生一次外部写入
 		}
-		if _, err := c.Step(r); err != nil || c.X[3] != want {
+		if _, err := c.Step(); err != nil || c.X[3] != want {
 			t.Fatalf("第 %d 步，x3=%x，%v", i, c.X[3], err)
 		}
 	}

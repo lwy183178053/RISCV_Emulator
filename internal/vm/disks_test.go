@@ -1,0 +1,82 @@
+package vm
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
+)
+
+func TestTopology(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	for _, tc := range []struct {
+		fields string
+		harts  int
+	}{
+		{"", 1},
+		{`"cores":2,"threads_per_core":2,`, 4},
+		{`"cores":16,"threads_per_core":2,`, 32},
+		{`"cores":0,`, 0},
+		{`"threads_per_core":-1,`, 0},
+		{`"cores":11,"threads_per_core":3,`, 0},
+	} {
+		data := "{" + tc.fields + `"disks":[{"file":"system.img"}]}`
+		if err := dir.WriteFile("config.json", []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadConfig(dir)
+		if (err != nil) != (tc.harts == 0) || err == nil && cfg.Cores*cfg.ThreadsPerCore != tc.harts {
+			t.Fatalf("拓扑 %s 解析结果错误 %v", data, err)
+		}
+	}
+}
+
+func TestInstallDisks(t *testing.T) {
+	dir, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer dir.Close()
+	cfg, err := loadConfig(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	media := filepath.Join(dir.Name(), "install.raw")
+	if err := os.WriteFile(media, make([]byte, 512), 0600); err != nil {
+		t.Fatal(err)
+	}
+	m := machine.New(64, 1, 1)
+	defer m.CloseDisks()
+	cfg.Disks = append(cfg.Disks, disk{File: "install.raw", ReadOnly: true})
+	if err := cfg.attach(m, dir, media); err == nil {
+		t.Fatal("同一安装盘不能接入两次")
+	}
+	if _, err := dir.Stat("system.img"); !os.IsNotExist(err) {
+		t.Fatal("接入失败后不应留下新建空盘")
+	}
+	cfg.Disks = cfg.Disks[:1]
+	if err := cfg.attach(m, dir, media); err != nil {
+		t.Fatal(err)
+	}
+	a, b := m.Disks[0], m.Disks[1]
+	if !a.ReadOnly || b.ReadOnly || b.SizeBytes != 16<<30 || a.Serial == b.Serial || a.IRQ == b.IRQ {
+		t.Fatal("安装盘和空白目标盘配置错误")
+	}
+	second := machine.New(64, 1, 1)
+	defer second.CloseDisks()
+	if err := cfg.attach(second, dir, ""); err == nil {
+		t.Fatal("另一实例不能同时写入系统盘")
+	}
+	m.CloseDisks()
+	if err := cfg.attach(second, dir, media); err == nil {
+		t.Fatal("安装不能覆盖已有系统盘")
+	}
+	if err := cfg.attach(second, dir, ""); err != nil || len(second.Disks) != 1 {
+		t.Fatal("关机后应能从同一目录独立启动", err)
+	}
+}

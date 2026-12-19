@@ -1,71 +1,159 @@
-// Package machine 定义一台单核 RV64GC 虚拟计算机的硬件状态。
+// Package machine 定义一台 RV64GC 虚拟计算机的硬件状态。
 package machine
 
 import (
 	"fmt"
+	"os"
+	"time"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/cpu"
 	"github.com/lwy183178053/RISCV_Emulator/internal/memory"
 	"github.com/lwy183178053/RISCV_Emulator/internal/virtio"
 )
 
-// Machine 把处理器、物理内存和外设组合成一台计算机。
+// 每个硬件线程有独立的寄存器、特权状态和地址转换缓存。
+type Hart struct {
+	cpu.CPU
+	waiting bool
+}
+
+// 当前 OpenSBI 在 64 个 hart 时会把 U-Boot 的初始栈划进 M 模式保护区。
+// 此处采用本套固件已验证的上限。
+const MaxHarts = 32
+
 type Machine struct {
-	CPU cpu.CPU
+	Model          string
+	Harts          []Hart
+	ThreadsPerCore int
 	Bus
 }
 
-// New 创建单 hart 机器，各外设的基地址同时用于总线分发和生成设备树。
-func New(ramSize int) *Machine {
+// 同一核心内的 hart 连续编号。所有 hart 共享内存、外设和时钟。
+func New(ramSize, cores, threadsPerCore int) *Machine {
+	count := cores * threadsPerCore
 	m := &Machine{
-		CPU: cpu.CPU{Name: "MyRV64"},
+		Model:          "MyRV64",
+		Harts:          make([]Hart, count),
+		ThreadsPerCore: threadsPerCore,
 		Bus: Bus{
 			RAM:   memory.RAM{Base: 0x80000000, Data: make([]byte, ramSize)},
-			CLINT: CLINT{Base: 0x02000000, MTimeCmp: ^uint64(0)},
-			PLIC:  PLIC{Base: 0x0c000000},
+			CLINT: CLINT{Base: 0x02000000, MTimeCmp: make([]uint64, count), MSIP: make([]bool, count)},
+			PLIC:  PLIC{Base: 0x0c000000, Contexts: make([]PLICContext, 2*count)},
+			RTC:   RTC{base: uint64(time.Now().UnixNano())},
 			UART:  UART{Base: 0x10000000, IRQ: 10},
 		},
 	}
-	m.CPU.Reset(m.RAM.Base)
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		h.HartID = uint64(id)
+		h.Reset(m.RAM.Base, &m.Bus)
+		m.CLINT.MTimeCmp[id] = ^uint64(0)
+	}
 	return m
 }
 
-func (m *Machine) AttachDisk(path string, readOnly bool) error {
+// AttachDisk 接管已打开的文件，失败时也会关闭它。
+func (m *Machine) AttachDisk(file *os.File, readOnly bool) error {
 	n := len(m.Disks)
 	if n >= 8 {
+		file.Close()
 		return fmt.Errorf("最多接入 8 块 VirtIO 磁盘")
 	}
-	disk, err := virtio.OpenBlock(path, readOnly)
+	disk, err := virtio.NewBlock(file, readOnly)
 	if err != nil {
 		return err
 	}
+	for _, other := range m.Disks {
+		if disk.SameFile(other) {
+			disk.Close()
+			return fmt.Errorf("重复接入同一个磁盘文件 %s", file.Name())
+		}
+	}
 	disk.Base = 0x10001000 + uint64(n)*virtioSize
 	disk.IRQ = uint32(n + 1)
+	disk.Serial = fmt.Sprintf("MyRV64-disk%d", n)
 	m.Disks = append(m.Disks, disk)
 	return nil
 }
 
+func (m *Machine) CloseDisks() {
+	for _, disk := range m.Disks {
+		disk.Close()
+	}
+	m.Disks = nil
+}
+
 // 先汇总外设中断，CPU 在执行下一条指令前决定是否进入中断处理程序。
-func (m *Machine) Step() (idleTicks uint64, err error) {
+func (m *Machine) signals(id int) {
+	m.ioChanged = false
 	if m.UART.interrupt() {
 		m.PLIC.raise(m.UART.IRQ)
+	}
+	if m.RTC.interrupt(m.CLINT.MTime) {
+		m.PLIC.raise(rtcIRQ)
 	}
 	for _, disk := range m.Disks {
 		if disk.Interrupt() {
 			m.PLIC.raise(disk.IRQ)
 		}
 	}
-	m.CPU.SetSignals(m.CLINT.MTime, m.CLINT.MSIP, m.CLINT.MTime >= m.CLINT.MTimeCmp,
-		m.PLIC.notify(&m.PLIC.M), m.PLIC.notify(&m.PLIC.S))
-	idle, err := m.CPU.Step(&m.Bus)
-	if err != nil {
-		return 0, err
+	var externalM, externalS bool
+	if m.PLIC.Pending != 0 {
+		externalM = m.PLIC.notify(&m.PLIC.Contexts[2*id])
+		externalS = m.PLIC.notify(&m.PLIC.Contexts[2*id+1])
 	}
-	m.CLINT.MTime++
-	// WFI 期间跳至下一次定时中断。最多跳过 10 ms，保证串口及时响应。
-	if idle && m.CLINT.MTimeCmp > m.CLINT.MTime {
-		idleTicks = min(m.CLINT.MTimeCmp-m.CLINT.MTime, Timebase/100)
-		m.CLINT.MTime += idleTicks
+	m.Harts[id].SetSignals(m.CLINT.MSIP[id], m.CLINT.MTime >= m.CLINT.MTimeCmp[id], externalM, externalS)
+}
+
+// Run 给每个 hart 一小段执行时间。依次执行可保证共享 RAM 和设备无需加锁。
+func (m *Machine) Run(quantum int) (idleTicks uint64, err error) {
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		for i := range quantum {
+			h.Time = m.CLINT.MTime
+			// 键盘只在轮次之间输入。轮内只有 MMIO、定时器或 RTC 能改变外设中断。
+			if i == 0 || m.ioChanged || m.RTC.armed || h.Time == m.CLINT.MTimeCmp[id] || h.Time == 0 {
+				m.signals(id)
+			}
+			if h.waiting && h.EnabledInterrupts() == 0 {
+				break
+			}
+			h.waiting, err = h.Step()
+			if err != nil {
+				return 0, fmt.Errorf("hart %d PC=%#x %w", id, h.PC, err)
+			}
+			m.CLINT.MTime++
+			if m.Stopped {
+				return 0, nil
+			}
+			if h.waiting {
+				break
+			}
+		}
 	}
-	return idleTicks, nil
+	return m.advanceClock(), nil
+}
+
+// 后执行的 hart 可能唤醒前面的 hart。全部仍在等待时才能快进，最多跳过 10 ms。
+func (m *Machine) advanceClock() uint64 {
+	ticks := uint64(Timebase / 100)
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		if !h.waiting {
+			return 0
+		}
+		m.signals(id)
+		if h.EnabledInterrupts() != 0 {
+			return 0
+		}
+		if cmp := m.CLINT.MTimeCmp[id]; cmp > m.CLINT.MTime {
+			ticks = min(ticks, cmp-m.CLINT.MTime)
+		}
+	}
+	if m.RTC.armed {
+		// 当前时基为 1 GHz，RTC 的纳秒差就是还要等待的 tick 数。
+		ticks = min(ticks, m.RTC.alarm-m.RTC.now(m.CLINT.MTime))
+	}
+	m.CLINT.MTime += ticks
+	return ticks
 }

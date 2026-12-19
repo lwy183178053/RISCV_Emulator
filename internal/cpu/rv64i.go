@@ -135,5 +135,5 @@ func store(size int) handler {
 	return func(s *step) error { return s.store(s.src1()+s.i.immS(), size, s.src2()) }
 }
 
-// 单 hart 顺序执行，每次取指都读 RAM，没有写缓冲或指令缓存。
+// 各 hart 按顺序访问同一块 RAM，取指时也会核对实际机器码。
 func fence(s *step) error { return nil }

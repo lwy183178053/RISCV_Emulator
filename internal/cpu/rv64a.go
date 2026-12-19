@@ -1,6 +1,6 @@
 package cpu
 
-// 单 hart 顺序执行，整个原子操作在一次 Step 中完成。aq/rl 不需要额外屏障。
+// 各 hart 轮流执行，共享内存。一次 Step 完成整条 AMO，期间不会切换 hart。
 var atomicOps = []operation{
 	{0xF9F0707F, 0x1000202F, lr(4)},          // LR.W
 	{0xF800707F, 0x1800202F, sc(4)},          // SC.W

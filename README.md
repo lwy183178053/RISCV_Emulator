@@ -1,31 +1,49 @@
 # RISCV_Emulator
 
-用 Go 实现的单核 RV64GC 模拟器，支持 OpenSBI、Sv39、串口和 VirtIO 磁盘。
+用 Go 实现的 RV64GC 计算机，支持多核、每核多线程、Sv39、串口和 VirtIO 磁盘。启动顺序为 OpenSBI → U-Boot → GRUB → Linux → Ubuntu Server。Go 生成设备树，GRUB 从盘上加载内核和 initrd。
 
-## 启动 Ubuntu 22.04.5
+## 启动一台虚拟机
 
-在项目根目录执行 `go run . -ubuntu`，约半分钟后进入 Bash。直接运行 `go run .` 显示参数帮助。初次从 Git 克隆后需要[准备固件、内核和系统盘](doc/Ubuntu启动.md#准备启动材料)。
+在项目根目录运行，**第一个参数是虚拟机目录**。省略时默认打开 `vms/ubuntu`。
 
-| 命令 | 启动方式 | 关机 |
-| --- | --- | --- |
-| `go run . -ubuntu` | 快速进入 Bash，默认只读 | `exit` |
-| `go run . -ubuntu -rw` | 快速进入 Bash，可保存文件 | `exit` |
-| `go run . -ubuntu -systemd` | 启动多用户服务，**读写系统盘** | `poweroff` |
+```powershell
+go run . vms/ubuntu
+```
 
-两种启动方式都提供免密码的本地 root 控制台。当前没有网卡或图形桌面。可用 `-disk` 指定系统盘副本，避免同时写入同一个文件。
+使用安装时创建的账户登录。用 `sudo poweroff` 关机，`sudo reboot` 重启。关机后可以移动整个目录。每台机器的[配置、固件和硬盘](doc/Ubuntu启动.md#虚拟机目录与配置)都在一起。
 
-## 分段检查启动过程
+```text
+vms/ubuntu/
+├── config.json      型号、核心数、每核线程数、内存、固件路径、磁盘列表
+├── fw_dynamic.bin   OpenSBI
+├── u-boot.bin       U-Boot
+└── system.img       虚拟硬盘，装有 GPT、EFI 分区和 Ubuntu
+```
 
-- `go run . -sbi` 只运行 OpenSBI，在准备进入 Linux 的 S 模式时停止。
-- `go run . -kernel images/ubuntu-Image -initrd images/busybox.cpio` 启动 Linux 和内存中的 BusyBox，方便单独排查内核与驱动问题。输入 `exit` 关机。
+关机后编辑 `config.json`。默认是 1 核、每核 1 线程。把 `cores` 设为 2、`threads_per_core` 设为 2，重启后用 `nproc` 可看到 4 个逻辑 CPU。模拟器[轮流执行各硬件线程](doc/Ubuntu启动.md#核心与硬件线程)，增加核心数不保证提速。
+
+## 首次安装
+
+**第二个参数是安装镜像**，只在安装时提供。Git 不包含固件、磁盘和虚拟机。首次使用可在 Windows 项目根目录通过 WSL 准备材料。
+
+```powershell
+wsl.exe -d Ubuntu-22.04 --exec bash tools/prepare-uboot.sh
+go run . vms/ubuntu images/jammy-live-server-riscv64.raw
+```
+
+程序会自动生成配置、复制固件并新建 16 GiB 系统盘。已有同名系统盘时拒绝安装。进入 GRUB 按 Enter，使用官方安装程序选择 **16 GiB 的新盘**，推荐直接分区和 ext4。解释执行较慢，请参阅[安装、配置与升级](doc/Ubuntu启动.md)。
+
+## 同时运行多台机器
+
+在另一个终端安装第二台，安装后只传目录即可。两台可同时读取同一份安装镜像，每块可写硬盘同一时间只交给一个实例。
+
+```powershell
+go run . vms/lab images/jammy-live-server-riscv64.raw
+go run . vms/lab
+```
 
 ## 阅读与验证
 
-[开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [Ubuntu 启动与总线](doc/Ubuntu启动.md)
+[开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [磁盘引导与总线](doc/Ubuntu启动.md)
 
-`go test ./...` 和 `go vet ./...` 不需要镜像。下列测试需要本地启动文件，第二项使用临时磁盘副本检查 systemd 与重启后的文件持久化。
-
-```powershell
-go test -tags integration -count=1 -v .
-go test -tags systemd -run '^TestSystemd$' -timeout 1h -count=1 -v .
-```
+`go test ./...` 和 `go vet ./...` 无需镜像。`go test -tags integration -count=1 -v ./internal/vm` 使用真实固件和安装盘，在临时目录中验证能否进入 GRUB 菜单。

@@ -1,13 +1,16 @@
 package memory
 
-import "fmt"
+import (
+	"encoding/binary"
+	"fmt"
+)
 
 // RAM 表示一段连续的物理内存。容量为 len(Data) 字节。
 // 例如 Base 为 0x80000000 时，物理地址 0x80000008 对应 Data[8]。
 type RAM struct {
 	Base   uint64
 	Data   []byte
-	Writes uint64 // 每次写入推进版本，供单 hart 的 LR/SC 检查
+	Writes uint64 // 每次写入推进版本，供各 hart 的 LR/SC 检查
 }
 
 // Range 提供给 DMA 和普通访存共用的边界检查，先做减法避免地址加长度溢出。
@@ -40,11 +43,16 @@ func (r *RAM) Read(addr uint64, size int) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	var value uint64
-	for i, b := range data {
-		value |= uint64(b) << (8 * i)
+	switch size {
+	case 8:
+		return binary.LittleEndian.Uint64(data), nil
+	case 4:
+		return uint64(binary.LittleEndian.Uint32(data)), nil
+	case 2:
+		return uint64(binary.LittleEndian.Uint16(data)), nil
+	default: // span 已检查宽度，这里只剩 1 字节
+		return uint64(data[0]), nil
 	}
-	return value, nil
 }
 
 // Write 只写入 value 的低 size 个字节。
@@ -54,8 +62,15 @@ func (r *RAM) Write(addr uint64, size int, value uint64) error {
 		return err
 	}
 	r.Writes++
-	for i := range data {
-		data[i] = byte(value >> (8 * i))
+	switch size {
+	case 8:
+		binary.LittleEndian.PutUint64(data, value)
+	case 4:
+		binary.LittleEndian.PutUint32(data, uint32(value))
+	case 2:
+		binary.LittleEndian.PutUint16(data, uint16(value))
+	default:
+		data[0] = byte(value)
 	}
 	return nil
 }

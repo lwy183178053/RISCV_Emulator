@@ -8,25 +8,25 @@ import (
 )
 
 func TestUART(t *testing.T) {
-	m := New(64)
+	m := New(64, 1, 1)
 	u := &m.UART
 	if err := m.Write(u.Base, 1, 'A'); err != nil || string(u.TX) != "A" {
 		t.Fatal("串口发送失败", err)
 	}
 	// 外设地址不能取指，否则会意外消耗串口输入。
 	u.RX = []byte{'B'}
-	m.CPU.PC = u.Base
-	if _, err := m.Step(); err == nil || len(u.RX) != 1 {
+	m.Harts[0].PC = u.Base
+	if _, err := m.Run(1); err == nil || len(u.RX) != 1 {
 		t.Fatal("取指不应消耗串口输入")
 	}
 	m.Write(u.Base+1, 1, 1)
 	m.PLIC.Priority[u.IRQ] = 1
-	m.PLIC.S.Enabled = 1 << u.IRQ
-	m.CPU.Priv = cpu.ModeU
-	m.CPU.CSR[0x303] = 1 << 9     // mideleg
-	m.CPU.CSR[0x304] = 1 << 9     // mie
-	m.CPU.CSR[0x105] = m.RAM.Base // stvec
-	if _, err := m.Step(); err != nil || m.CPU.Priv != cpu.ModeS || m.CPU.PC != m.RAM.Base {
+	m.PLIC.Contexts[1].Enabled = 1 << u.IRQ
+	m.Harts[0].Priv = cpu.ModeU
+	m.Harts[0].CSR[0x303] = 1 << 9     // mideleg
+	m.Harts[0].CSR[0x304] = 1 << 9     // mie
+	m.Harts[0].CSR[0x105] = m.RAM.Base // stvec
+	if _, err := m.Run(1); err != nil || m.Harts[0].Priv != cpu.ModeS || m.Harts[0].PC != m.RAM.Base {
 		t.Fatal("串口中断未进入 S 模式", err)
 	}
 	if v, err := m.Read(u.Base, 1); err != nil || v != 'B' || u.interrupt() {
@@ -35,7 +35,7 @@ func TestUART(t *testing.T) {
 }
 
 func TestCLINT(t *testing.T) {
-	m := New(64)
+	m := New(64, 1, 1)
 	if err := m.Write(m.CLINT.Base+0x4000, 8, 1234); err != nil {
 		t.Fatal(err)
 	}
@@ -47,17 +47,17 @@ func TestCLINT(t *testing.T) {
 	}
 	m.Write(m.CLINT.Base+0xbff8, 8, 0)
 	m.Write(m.RAM.Base, 4, 0x10500073) // WFI
-	m.CPU.CSR[0x300] |= 8
-	m.CPU.CSR[0x304] = 1 << 7
-	m.CPU.CSR[0x305] = m.RAM.Base + 32
-	if _, err := m.Step(); err != nil || m.CLINT.MTime != 1234 {
+	m.Harts[0].CSR[0x300] |= 8
+	m.Harts[0].CSR[0x304] = 1 << 7
+	m.Harts[0].CSR[0x305] = m.RAM.Base + 32
+	if _, err := m.Run(1); err != nil || m.CLINT.MTime != 1234 {
 		t.Fatalf("WFI %v", err)
 	}
-	if _, err := m.Step(); err != nil || m.CPU.CSR[0x342] != 1<<63|7 || m.CPU.CSR[0x341] != m.RAM.Base+4 {
+	if _, err := m.Run(1); err != nil || m.Harts[0].CSR[0x342] != 1<<63|7 || m.Harts[0].CSR[0x341] != m.RAM.Base+4 {
 		t.Fatalf("MTI %v", err)
 	}
 	m.Write(m.CLINT.Base, 4, 1)
-	if !m.CLINT.MSIP {
+	if !m.CLINT.MSIP[0] {
 		t.Fatal("MSIP 未生效")
 	}
 	if _, err := m.Read(m.CLINT.Base+0x4004, 8); err == nil {
@@ -65,8 +65,78 @@ func TestCLINT(t *testing.T) {
 	}
 }
 
+func TestTimerDuringQuantum(t *testing.T) {
+	m := New(64, 1, 1)
+	c := &m.Harts[0]
+	m.CLINT.MTime, m.CLINT.MTimeCmp[0] = 40, 42
+	m.Write(c.PC, 4, 0x00000013)   // nop
+	m.Write(c.PC+4, 4, 0xc01021f3) // rdtime x3
+	c.CSR[0x300], c.CSR[0x304], c.CSR[0x305] = 8, 1<<7, c.PC+32
+	if _, err := m.Run(3); err != nil || c.X[3] != 41 || c.CSR[0x341] != m.RAM.Base+8 || c.CSR[0x342] != 1<<63|7 {
+		t.Fatal("同一轮内应逐步更新 time，并在比较值到达时中断", err)
+	}
+}
+
+func TestHartWake(t *testing.T) {
+	m := New(64, 2, 1)
+	m.Write(m.RAM.Base, 4, 0x10500073)   // wfi
+	m.Write(m.RAM.Base+4, 4, 0x00108093) // addi x1, x1, 1
+	for i := range m.Harts {
+		m.Harts[i].CSR[0x304] = 1 << 3 // 允许机器软件中断，全局中断仍关闭
+	}
+	m.Write(m.CLINT.Base+0x4008, 8, 100)
+	if _, err := m.Run(1); err != nil || m.CLINT.MTime != 100 {
+		t.Fatal("空闲时应等到最近的定时器", err)
+	}
+	m.Write(m.CLINT.Base+4, 4, 1) // 只唤醒 hart 1
+	if _, err := m.Run(1); err != nil || !m.Harts[0].waiting || m.Harts[1].X[1] != 1 {
+		t.Fatal("软件中断唤醒目标错误", err)
+	}
+}
+
+func TestSharedReservation(t *testing.T) {
+	m := New(64, 2, 1)
+	m.Write(m.RAM.Base, 4, 0x1000a1af)   // lr.w x3, (x1)
+	m.Write(m.RAM.Base+4, 4, 0x1820a1af) // sc.w x3, x2, (x1)
+	for id := range m.Harts {
+		m.Harts[id].X[1] = m.RAM.Base + 32
+		m.Harts[id].X[2] = uint64(id + 1)
+	}
+	// 两个 hart 先读同一地址，再依次尝试写回。只有第一个能成功。
+	for range 2 {
+		if _, err := m.Run(1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if v, _ := m.Read(m.RAM.Base+32, 4); v != 1 || m.Harts[0].X[3] != 0 || m.Harts[1].X[3] != 1 {
+		t.Fatal("另一 hart 的写入应使 LR 保留失效")
+	}
+}
+
+func TestRTC(t *testing.T) {
+	m := New(64, 1, 1)
+	m.RTC.base = 0xffffffff
+	lo, _ := m.Read(rtcBase, 4)
+	m.CLINT.MTime++
+	hi, _ := m.Read(rtcBase+4, 4)
+	if lo != 0xffffffff || hi != 0 {
+		t.Fatal("读低位应同时锁存高位")
+	}
+	m.Write(rtcBase+12, 4, 1)
+	m.Write(rtcBase+8, 4, 1)
+	m.Write(rtcBase+16, 4, 1)
+	m.Harts[0].waiting = true
+	if m.RTC.interrupt(1) || m.advanceClock() != 1 || !m.RTC.interrupt(2) {
+		t.Fatal("RTC 闹钟未在预期时刻触发")
+	}
+	m.Write(rtcBase+28, 4, 1)
+	if m.RTC.interrupt(3) {
+		t.Fatal("RTC 中断没有清除")
+	}
+}
+
 func TestPLIC(t *testing.T) {
-	m := New(16)
+	m := New(16, 2, 1)
 	p := &m.PLIC
 	for _, id := range []uint32{10, 11, 38} {
 		m.Write(p.Base+uint64(id)*4, 4, 2)
@@ -75,7 +145,7 @@ func TestPLIC(t *testing.T) {
 	m.Write(p.Base+0x2080, 4, 1<<10|1<<11)
 	m.Write(p.Base+0x2084, 4, 1<<6)
 	m.Write(p.Base+0x201000, 4, 2)
-	if p.notify(&p.S) {
+	if p.notify(&p.Contexts[1]) {
 		t.Fatal("阈值未生效")
 	}
 	claim := p.Base + 0x201004
@@ -92,38 +162,44 @@ func TestPLIC(t *testing.T) {
 		t.Fatal("完成后应可重新挂起")
 	}
 	m.Write(p.Base+38*4, 4, 3)
-	if !p.notify(&p.S) || p.notify(&p.M) {
+	if !p.notify(&p.Contexts[1]) || p.notify(&p.Contexts[0]) {
 		t.Fatal("中断目标错误")
 	}
 	if id, _ := m.Read(claim, 4); id != 38 {
 		t.Fatalf("优先级错误 %d", id)
 	}
+	m.Write(p.Base+0x2180, 4, 1<<11) // hart 1 的 S 模式
+	if id, _ := m.Read(p.Base+0x203004, 4); id != 11 || p.Pending&(1<<11) != 0 {
+		t.Fatal("其他 hart 领取中断后应清除全局 pending")
+	}
 }
 
 func TestBootLayout(t *testing.T) {
-	m := New(64 << 20)
-	kernel := make([]byte, 64)
-	binary.LittleEndian.PutUint64(kernel[8:], 2<<20)
-	binary.LittleEndian.PutUint32(kernel[56:], 0x05435352)
-	if err := m.Boot([]byte{0x13}, kernel, []byte("abc"), "console=ttyS0"); err != nil {
+	m := New(64<<20, 2, 2)
+	if err := m.Boot([]byte{0x13}, []byte{0x34, 0x12}); err != nil {
 		t.Fatal(err)
 	}
-	c := &m.CPU
-	if c.Priv != cpu.ModeM || c.X[10] != 0 || c.PC != m.RAM.Base {
-		t.Fatal("固件入口错误")
+	c := &m.Harts[0]
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		if h.Priv != cpu.ModeM || h.HartID != uint64(id) || h.X[10] != h.HartID ||
+			h.PC != m.RAM.Base || h.X[11] != c.X[11] || h.X[12] != c.X[12] {
+			t.Fatalf("hart %d 固件入口错误", id)
+		}
 	}
 	blob := m.RAM.Data[c.X[11]-m.RAM.Base:]
 	if binary.BigEndian.Uint32(blob) != 0xd00dfeed {
 		t.Fatal("DTB 头错误")
 	}
-	if v, _ := m.Read(c.X[12]+16, 8); v != 0x80200000 {
-		t.Fatal("fw_dynamic 跳转地址错误")
+	entry, _ := m.Read(c.X[12]+16, 8)
+	mode, _ := m.Read(c.X[12]+24, 8)
+	if entry != 0x80200000 || mode != uint64(cpu.ModeS) {
+		t.Fatal("OpenSBI 应进入 S 模式执行 U-Boot")
 	}
-	if v, _ := m.Read(c.X[11]-4096, 4); v != 0x636261 {
-		t.Fatal("initrd 地址错误")
+	if v, _ := m.Read(entry, 2); v != 0x1234 {
+		t.Fatal("U-Boot 入口代码错误")
 	}
-	binary.LittleEndian.PutUint64(kernel[16:], 63<<20)
-	if m.Boot([]byte{1}, kernel, nil, "") == nil {
-		t.Fatal("内核与 DTB 重叠")
+	if m.Boot([]byte{1}, nil) == nil {
+		t.Fatal("不能缺少引导程序")
 	}
 }

@@ -11,8 +11,8 @@ const (
 )
 
 // SetSignals 在指令边界采样 CLINT 和 PLIC。不覆盖固件写入的 S 级挂起位。
-func (c *CPU) SetSignals(time uint64, software, timer, externalM, externalS bool) {
-	c.clock, c.seip = time, externalS
+func (c *CPU) SetSignals(software, timer, externalM, externalS bool) {
+	c.seip = externalS
 	v := c.CSR[mip] &^ (msip | mtip | meip)
 	if software {
 		v |= msip
@@ -33,13 +33,14 @@ func (c *CPU) pending() uint64 {
 	return c.CSR[mip]
 }
 
+// EnabledInterrupts 返回本地已使能的挂起中断。即使全局中断关闭，也能唤醒 WFI。
+func (c *CPU) EnabledInterrupts() uint64 {
+	return c.pending() & c.CSR[mie]
+}
+
 // 先看目标特权级，再按外部、软件、定时器的顺序处理。
 // 低特权模式运行时，更高一级的中断不受那一级全局使能位的限制。
-func (c *CPU) interrupt() *Exception {
-	pending := c.pending() & c.CSR[mie]
-	if pending == 0 {
-		return nil
-	}
+func (c *CPU) interrupt(pending uint64) *Exception {
 	var ready uint64
 	if c.Priv < ModeM || c.CSR[mstatus]&mIE != 0 {
 		ready = pending &^ c.CSR[mideleg]

@@ -12,8 +12,7 @@ type PLIC struct {
 	active   uint64     // 已领取、尚未完成的中断
 	Priority [64]uint32 // 每个中断源的优先级
 
-	M PLICContext // 发给 M 模式的中断配置
-	S PLICContext // 发给 S 模式的中断配置
+	Contexts []PLICContext // 每个 hart 对应相邻的 M 和 S 两个上下文
 }
 
 // PLICContext 决定一个目标接收哪些外部中断。
@@ -45,7 +44,7 @@ func (p *PLIC) notify(ctx *PLICContext) bool {
 	return p.Priority[p.best(ctx)] > ctx.Threshold
 }
 
-// 32 位寄存器。上下文 0 对应 M，1 对应 S。
+// 32 位寄存器。每个上下文的使能区相隔 128 字节，阈值和领取寄存器区相隔 4 KiB。
 func (p *PLIC) access(offset uint64, v uint32, write bool) (uint64, error) {
 	switch {
 	case offset < 64*4:
@@ -56,22 +55,16 @@ func (p *PLIC) access(offset uint64, v uint32, write bool) (uint64, error) {
 		return uint64(p.Priority[id]), nil
 	case offset == 0x1000 || offset == 0x1004:
 		return p.Pending >> ((offset & 4) * 8) & 0xffffffff, nil
-	case offset == 0x2000 || offset == 0x2004 || offset == 0x2080 || offset == 0x2084:
-		ctx := &p.M
-		if offset >= 0x2080 {
-			ctx = &p.S
-		}
+	case (offset-0x2000)/0x80 < uint64(len(p.Contexts)) && offset%0x80 < 8:
+		ctx := &p.Contexts[(offset-0x2000)/0x80]
 		shift := (offset & 4) * 8
 		if write {
 			ctx.Enabled = ctx.Enabled&^(uint64(0xffffffff)<<shift) | uint64(v)<<shift
 			ctx.Enabled &^= 1
 		}
 		return ctx.Enabled >> shift & 0xffffffff, nil
-	case offset == 0x200000 || offset == 0x200004 || offset == 0x201000 || offset == 0x201004:
-		ctx := &p.M
-		if offset >= 0x201000 {
-			ctx = &p.S
-		}
+	case (offset-0x200000)/0x1000 < uint64(len(p.Contexts)) && offset%0x1000 < 8:
+		ctx := &p.Contexts[(offset-0x200000)/0x1000]
 		if offset&4 == 0 {
 			if write {
 				ctx.Threshold = v & 7

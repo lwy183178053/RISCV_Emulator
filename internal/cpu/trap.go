@@ -88,7 +88,7 @@ func sfenceVMA(s *step) error {
 	if s.Priv == ModeU || s.Priv == ModeS && s.CSR[mstatus]&tvm != 0 {
 		return s.illegal()
 	}
-	// 单 hart 直接失效所有翻译，允许比 rs1 和 rs2 指定的范围更大。
-	clear(s.tlb[:])
+	// 清空本 hart 的地址转换缓存，允许比 rs1 和 rs2 指定的范围更大。
+	s.flushTLB()
 	return nil
 }

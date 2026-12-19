@@ -12,8 +12,8 @@ const (
 
 // CPU 保存一个硬件线程（hart）的状态。
 type CPU struct {
-	Name   string // 处理器型号
-	HartID uint64 // 硬件线程编号，单核时为 0
+	HartID uint64 // 硬件线程编号，从 0 开始
+	Time   uint64 // CLINT 提供的 time
 
 	PC   uint64     // 当前指令的地址
 	Priv Privilege  // 当前特权模式，复位时应设为 ModeM
@@ -22,15 +22,17 @@ type CPU struct {
 
 	// CSR 地址有 12 位。这里按地址预留槽位，部分地址无效或共享状态。
 	CSR         [4096]uint64
-	scratch     step // 单 hart 复用单步临时变量
+	scratch     step // 本 hart 复用的单步临时变量
 	tlb         [256]translation
-	clock       uint64      // CLINT 提供的 time
+	code        codePage
+	decoded     [1024]decoded
 	seip        bool        // PLIC 的 S 级外部中断线，与 mip.SEIP 软件位分开
 	reservation reservation // LR 建立，SC 消耗
 }
 
-// Reset 保留处理器型号和编号，把执行状态恢复到本机的上电初值。
-func (c *CPU) Reset(pc uint64) {
-	*c = CPU{Name: c.Name, HartID: c.HartID, PC: pc, Priv: ModeM}
+// Reset 保留 hart 编号，上电时一次性接好总线，以后每条指令都使用它。
+func (c *CPU) Reset(pc uint64, bus Bus) {
+	*c = CPU{HartID: c.HartID, PC: pc, Priv: ModeM}
+	c.scratch = step{CPU: c, bus: bus}
 	c.CSR[mstatus] = 1 << 13 // FS = Initial，允许执行浮点指令
 }

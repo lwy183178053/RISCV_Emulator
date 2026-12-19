@@ -2,32 +2,33 @@ package machine
 
 import "fmt"
 
-// Timebase 是每秒的虚拟时钟计数。普通指令推进一个 tick。
-const Timebase = 100_000_000
+// 普通指令推进 1 ns 虚拟时间。过低的虚拟主频会让安装器在 udev 就绪前超时。
+const Timebase = 1_000_000_000
 
-// CLINT 为当前 hart 提供计时器和软件中断。
+// CLINT 共享 mtime，每个 hart 有独立的定时器比较值和软件中断。
 type CLINT struct {
-	Base     uint64 // 物理起始地址
-	MTime    uint64 // 当前计时值
-	MTimeCmp uint64 // 计时值达到此值时，机器定时器中断挂起
-	MSIP     bool   // 机器软件中断是否挂起
+	Base     uint64   // 物理起始地址
+	MTime    uint64   // 当前计时值
+	MTimeCmp []uint64 // 计时值达到此值时，机器定时器中断挂起
+	MSIP     []bool   // 机器软件中断是否挂起
 }
 
 func (c *CLINT) access(offset uint64, size int, v uint64, write bool) (uint64, error) {
-	if offset == 0 && size == 4 {
+	if offset%4 == 0 && size == 4 && offset/4 < uint64(len(c.MSIP)) {
+		id := offset / 4
 		if write {
-			c.MSIP = v&1 != 0
+			c.MSIP[id] = v&1 != 0
 		}
-		if c.MSIP {
+		if c.MSIP[id] {
 			return 1, nil
 		}
 		return 0, nil
 	}
 	var reg *uint64
-	switch offset &^ 4 {
-	case 0x4000:
-		reg = &c.MTimeCmp
-	case 0xbff8:
+	switch {
+	case (offset-0x4000)/8 < uint64(len(c.MTimeCmp)):
+		reg = &c.MTimeCmp[(offset-0x4000)/8]
+	case offset&^4 == 0xbff8:
 		reg = &c.MTime
 	}
 	if reg == nil || (size != 4 && size != 8) || offset%uint64(size) != 0 {

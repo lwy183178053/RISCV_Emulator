@@ -21,21 +21,15 @@ const (
 type Block struct {
 	Base      uint64
 	IRQ       uint32
+	Serial    string
 	ReadOnly  bool
 	SizeBytes uint64
 	file      *os.File
+	info      os.FileInfo
 	regs      registers
 }
 
-func OpenBlock(path string, readOnly bool) (*Block, error) {
-	mode := os.O_RDONLY
-	if !readOnly {
-		mode = os.O_RDWR
-	}
-	f, err := os.OpenFile(path, mode, 0)
-	if err != nil {
-		return nil, err
-	}
+func NewBlock(f *os.File, readOnly bool) (*Block, error) {
 	info, err := f.Stat()
 	if err != nil {
 		f.Close()
@@ -43,13 +37,14 @@ func OpenBlock(path string, readOnly bool) (*Block, error) {
 	}
 	if !info.Mode().IsRegular() || info.Size() == 0 || info.Size()%sectorSize != 0 {
 		f.Close()
-		return nil, fmt.Errorf("%s 需要是 512 字节对齐的非空原始磁盘文件", path)
+		return nil, fmt.Errorf("%s 需要是 512 字节对齐的非空原始磁盘文件", f.Name())
 	}
-	return &Block{file: f, SizeBytes: uint64(info.Size()), ReadOnly: readOnly}, nil
+	return &Block{file: f, info: info, SizeBytes: uint64(info.Size()), ReadOnly: readOnly}, nil
 }
 
-func (b *Block) Close() error    { return b.file.Close() }
-func (b *Block) Interrupt() bool { return b.regs.interrupt != 0 }
+func (b *Block) SameFile(other *Block) bool { return os.SameFile(b.info, other.info) }
+func (b *Block) Close() error               { return b.file.Close() }
+func (b *Block) Interrupt() bool            { return b.regs.interrupt != 0 }
 
 // 一次请求依次包含头、零个或多个数据缓冲和末尾的状态字节。
 func (b *Block) request(chain []buffer) (uint32, error) {
@@ -80,7 +75,7 @@ func (b *Block) transfer(op uint32, sector uint64, data []buffer) (uint32, byte)
 			return 0, ioError
 		}
 		var id [20]byte
-		copy(id[:], "MyRV64-disk")
+		copy(id[:], b.Serial)
 		copy(data[0].data, id[:])
 		return 20, ok
 	case blkOut:

@@ -15,7 +15,11 @@ func TestBlock(t *testing.T) {
 	if err := os.WriteFile(path, make([]byte, 2*sectorSize), 0600); err != nil {
 		t.Fatal(err)
 	}
-	disk, err := OpenBlock(path, false)
+	f, err := os.OpenFile(path, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disk, err := NewBlock(f, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +36,11 @@ func TestBlock(t *testing.T) {
 			t.Fatalf("允许写入越界扇区 %d", sector)
 		}
 	}
-	ro, err := OpenBlock(path, true)
+	f, err = os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ro, err := NewBlock(f, true)
 	if err != nil {
 		t.Fatal(err)
 	}

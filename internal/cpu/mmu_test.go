@@ -51,7 +51,7 @@ func paged(t *testing.T) (*step, *memory.RAM) {
 	}
 	c.Priv = ModeS
 	c.writeCSR(satp, 8<<60|r.Base>>12)
-	return &step{CPU: c, bus: r}, r
+	return &c.scratch, r
 }
 
 func TestSv39(t *testing.T) {
@@ -85,7 +85,7 @@ func TestSv39(t *testing.T) {
 
 	r.Write(r.Base+0x3ffe, 2, 0x0013) // ADDI 的低半字
 	s.PC = 0xffe
-	_, err = s.Step(r) // 低半字的最低两位为 11，后一页不可执行
+	_, err = s.Step() // 低半字的最低两位为 11，后一页不可执行
 	requireFault(t, err, 12, 0x1000)
 	if s.PC != 0xffe {
 		t.Fatal("跨页取指异常应保留原始 PC")
@@ -114,6 +114,9 @@ func TestSv39PrivilegeAndSwitch(t *testing.T) {
 	_, err = s.read(0, 2, executePerm)
 	requireFault(t, err, 12, 0)
 	s.Priv = ModeM
+	if pa, err := s.resolve(0, 1, readPerm); err != nil || pa != 0 {
+		t.Fatal("SUM 置位时 M 模式不能复用 S 模式的地址映射")
+	}
 	s.CSR[mstatus] |= mprv | 1<<11
 	if pa, err := s.resolve(0, 1, readPerm); err != nil || pa != r.Base+0x3000 {
 		t.Fatal("MPRV 数据访问未使用 MPP")
