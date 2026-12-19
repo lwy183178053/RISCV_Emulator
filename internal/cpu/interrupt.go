@@ -1,0 +1,61 @@
+package cpu
+
+const (
+	interruptBit = uint64(1) << 63
+	ssip         = 1 << 1
+	msip         = 1 << 3
+	stip         = 1 << 5
+	mtip         = 1 << 7
+	seip         = 1 << 9
+	meip         = 1 << 11
+)
+
+// SetSignals 在指令边界采样 CLINT 和 PLIC。不覆盖固件写入的 S 级挂起位。
+func (c *CPU) SetSignals(time uint64, software, timer, externalM, externalS bool) {
+	c.clock, c.seip = time, externalS
+	v := c.CSR[mip] &^ (msip | mtip | meip)
+	if software {
+		v |= msip
+	}
+	if timer {
+		v |= mtip
+	}
+	if externalM {
+		v |= meip
+	}
+	c.CSR[mip] = v
+}
+
+func (c *CPU) pending() uint64 {
+	if c.seip {
+		return c.CSR[mip] | seip
+	}
+	return c.CSR[mip]
+}
+
+// 先看目标特权级，再按外部、软件、定时器的顺序处理。
+// 低特权模式运行时，更高一级的中断不受那一级全局使能位的限制。
+func (c *CPU) interrupt() *Exception {
+	pending := c.pending() & c.CSR[mie]
+	if pending == 0 {
+		return nil
+	}
+	var ready uint64
+	if c.Priv < ModeM || c.CSR[mstatus]&mIE != 0 {
+		ready = pending &^ c.CSR[mideleg]
+	}
+	if ready == 0 && (c.Priv == ModeU || c.Priv == ModeS && c.CSR[mstatus]&sIE != 0) {
+		ready = pending & c.CSR[mideleg]
+	}
+	for _, irq := range []struct {
+		code uint64
+		name string
+	}{
+		{11, "MEI"}, {3, "MSI"}, {7, "MTI"}, {9, "SEI"}, {1, "SSI"}, {5, "STI"},
+	} {
+		if ready&(1<<irq.code) != 0 {
+			return &Exception{Code: interruptBit | irq.code, Reason: irq.name}
+		}
+	}
+	return nil
+}

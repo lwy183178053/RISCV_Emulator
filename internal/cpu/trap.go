@@ -1,0 +1,93 @@
+package cpu
+
+import "fmt"
+
+// Exception 保存同步异常和中断。Code、Value 分别对应 xcause、xtval。
+type Exception struct {
+	Code, Value uint64
+	Reason      string
+}
+
+func (e *Exception) Error() string {
+	return fmt.Sprintf("%s (cause=%d, tval=%#x)", e.Reason, e.Code, e.Value)
+}
+func fault(code, value uint64, reason string) error { return &Exception{code, value, reason} }
+func (s *step) illegal() error                      { return fault(2, uint64(s.trace.Word), "非法指令或权限不足") }
+func ecall(s *step) error                           { return fault(8+uint64(s.Priv), 0, "ECALL") }
+func ebreak(s *step) error                          { return fault(3, s.PC, "EBREAK") }
+
+// 裸机调试约定：入口为零时停在出错指令。同步异常总是跳到 BASE。
+func (c *CPU) takeTrap(e *Exception) bool {
+	status := c.CSR[mstatus]
+	code := e.Code &^ interruptBit
+	delegated := c.CSR[medeleg]
+	if e.Code&interruptBit != 0 {
+		delegated = c.CSR[mideleg]
+	}
+	supervisor := c.Priv != ModeM && delegated&(1<<code) != 0
+	vector := c.CSR[mtvec]
+	if supervisor {
+		vector = c.CSR[stvec]
+	}
+	base := vector &^ 3
+	if base == 0 {
+		return false
+	}
+	if e.Code&interruptBit != 0 && vector&3 == 1 {
+		base += code * 4
+	}
+	if supervisor {
+		c.CSR[sepc], c.CSR[scause], c.CSR[stval] = c.PC, e.Code, e.Value
+		c.CSR[mstatus] = status&^(spp|sPIE|sIE) | (status&sIE)<<4 | uint64(c.Priv)<<8
+		c.PC, c.Priv = base, ModeS
+	} else {
+		c.CSR[mepc], c.CSR[mcause], c.CSR[mtval] = c.PC, e.Code, e.Value
+		c.CSR[mstatus] = status&^(mpp|mPIE|mIE) | (status&mIE)<<4 | uint64(c.Priv)<<11
+		c.PC, c.Priv = base, ModeM
+	}
+	return true
+}
+
+func mret(s *step) error {
+	if s.Priv != ModeM {
+		return s.illegal()
+	}
+	v := s.CSR[mstatus]
+	mode := Privilege((v & mpp) >> 11)
+	if mode == 2 {
+		return s.illegal()
+	}
+	if mode != ModeM {
+		v &^= mprv
+	}
+	s.CSR[mstatus] = v&^(mpp|mIE) | mPIE | (v&mPIE)>>4
+	s.Priv = mode
+	s.next = s.CSR[mepc] &^ 1
+	return nil
+}
+func sret(s *step) error {
+	v := s.CSR[mstatus]
+	if s.Priv == ModeU || s.Priv == ModeS && v&tsr != 0 {
+		return s.illegal()
+	}
+	s.Priv = Privilege((v & spp) >> 8)
+	s.CSR[mstatus] = v&^(spp|sIE|mprv) | sPIE | (v&sPIE)>>4
+	s.next = s.CSR[sepc] &^ 1
+	return nil
+}
+
+// WFI 允许立即继续执行。
+func wfi(s *step) error {
+	if s.Priv == ModeU || s.Priv == ModeS && s.CSR[mstatus]&tw != 0 {
+		return s.illegal()
+	}
+	return nil
+}
+func sfenceVMA(s *step) error {
+	if s.Priv == ModeU || s.Priv == ModeS && s.CSR[mstatus]&tvm != 0 {
+		return s.illegal()
+	}
+	// 单 hart 直接失效所有翻译，允许比 rs1 和 rs2 指定的范围更大。
+	clear(s.tlb[:])
+	return nil
+}

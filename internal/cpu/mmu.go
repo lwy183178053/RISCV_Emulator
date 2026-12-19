@@ -1,0 +1,129 @@
+package cpu
+
+const (
+	pageSize = 4096
+	pageMask = pageSize - 1
+	ppnMask  = (1 << 44) - 1
+	sum      = 1 << 18
+	mxr      = 1 << 19
+
+	pteV = 1 << 0
+	pteR = 1 << 1
+	pteW = 1 << 2
+	pteX = 1 << 3
+	pteU = 1 << 4
+	pteA = 1 << 6
+	pteD = 1 << 7
+)
+
+// 即使是大页也只缓存本次访问的 4 KiB 子页，按访问类型和有效权限区分。
+type translation struct {
+	tag, page uint64
+}
+
+func accessCode(perm byte) uint64 {
+	if perm == executePerm {
+		return 1
+	}
+	if perm == readPerm {
+		return 5
+	}
+	return 7
+}
+
+func pageFault(perm byte, addr uint64) error {
+	code := uint64(15)
+	if perm == executePerm {
+		code = 12
+	}
+	if perm == readPerm {
+		code = 13
+	}
+	return fault(code, addr, "Sv39 页错误")
+}
+
+func (s *step) resolve(addr uint64, size int, perm byte) (uint64, error) {
+	priv := s.effective(perm)
+	pa := addr
+	if priv != ModeM && s.CSR[satp]>>60 == 8 {
+		// 页内低 12 位不用参与匹配，借来放权限标签。perm 非零，空条目永远不会命中。
+		tag := addr&^pageMask | uint64(perm) | uint64(priv)<<3 | (s.CSR[mstatus]&(sum|mxr))>>14
+		entry := &s.tlb[(addr>>12^uint64(perm)<<5)&255]
+		if entry.tag == tag {
+			return entry.page | addr&pageMask, nil
+		}
+		page, err := s.walk(addr, perm, priv)
+		if err != nil {
+			return 0, err
+		}
+		pa = page | addr&pageMask
+		// 只有整页通过 PMP 才缓存。PMP 更新时也会清空 TLB。
+		if s.allowed(page, pageSize, perm, priv) {
+			*entry = translation{tag, page}
+			return pa, nil
+		}
+	}
+	if !s.allowed(pa, size, perm, priv) {
+		return 0, fault(accessCode(perm), addr, "PMP 拒绝访问")
+	}
+	return pa, nil
+}
+
+// Sv39 的虚拟地址为 [符号扩展 25][VPN2 9][VPN1 9][VPN0 9][页内偏移 12]。
+func (s *step) walk(addr uint64, perm byte, priv Privilege) (uint64, error) {
+	if sext(addr, 39) != addr {
+		return 0, pageFault(perm, addr)
+	}
+	table := (s.CSR[satp] & ppnMask) << 12
+	for level := 2; level >= 0; level-- {
+		index := (addr >> (12 + 9*level)) & 511
+		ptr := table + index*8
+		if !s.bus.IsRAM(ptr, 8) || !s.allowed(ptr, 8, readPerm, ModeS) {
+			return 0, fault(accessCode(perm), addr, "无法读取页表")
+		}
+		pte, err := s.bus.Read(ptr, 8)
+		if err != nil {
+			return 0, fault(accessCode(perm), addr, err.Error())
+		}
+		if pte&pteV == 0 || pte&(pteR|pteW) == pteW || pte>>54 != 0 {
+			return 0, pageFault(perm, addr)
+		}
+		table = (pte >> 10) << 12
+		if pte&(pteR|pteX) == 0 {
+			if pte&(pteU|pteA|pteD) != 0 {
+				return 0, pageFault(perm, addr)
+			}
+			continue
+		}
+
+		// 大页低位物理页号必须为零，用虚拟页号的相应部分补齐。
+		mask := uint64(1)<<(12+9*level) - 1
+		if table&mask != 0 || !s.pageAllowed(pte, perm, priv) {
+			return 0, pageFault(perm, addr)
+		}
+		flags := uint64(pteA)
+		if perm&writePerm != 0 {
+			flags |= pteD
+		}
+		if pte&flags != flags {
+			if !s.allowed(ptr, 8, writePerm, ModeS) || s.bus.Write(ptr, 8, pte|flags) != nil {
+				return 0, fault(accessCode(perm), addr, "无法更新页表 A/D 位")
+			}
+		}
+		return table | addr&mask&^pageMask, nil
+	}
+	return 0, pageFault(perm, addr)
+}
+
+func (s *step) pageAllowed(pte uint64, perm byte, priv Privilege) bool {
+	if priv == ModeU && pte&pteU == 0 {
+		return false
+	}
+	if priv == ModeS && pte&pteU != 0 && (perm == executePerm || s.CSR[mstatus]&sum == 0) {
+		return false
+	}
+	if s.CSR[mstatus]&mxr != 0 && pte&pteX != 0 {
+		pte |= pteR
+	}
+	return byte(pte>>1)&perm == perm
+}

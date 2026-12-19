@@ -1,0 +1,63 @@
+package machine
+
+import (
+	"fmt"
+
+	"github.com/lwy183178053/RISCV_Emulator/internal/memory"
+	"github.com/lwy183178053/RISCV_Emulator/internal/virtio"
+)
+
+const (
+	powerBase = 0x100000
+	clintSize = 0x10000
+	plicSize  = 0x210000
+	uartSize  = 0x100
+)
+
+// Bus 按物理地址选设备。RAM 之外的读写可能有副作用，例如读串口会取走一个字节。
+type Bus struct {
+	memory.RAM
+	UART    UART
+	CLINT   CLINT
+	PLIC    PLIC
+	Disks   []*virtio.Block
+	Stopped bool
+}
+
+func (b *Bus) Read(addr uint64, size int) (uint64, error) {
+	if addr >= b.RAM.Base {
+		return b.RAM.Read(addr, size)
+	}
+	return b.mmio(addr, size, 0, false)
+}
+
+func (b *Bus) Write(addr uint64, size int, v uint64) error {
+	if addr >= b.RAM.Base {
+		return b.RAM.Write(addr, size, v)
+	}
+	_, err := b.mmio(addr, size, v, true)
+	return err
+}
+
+// 设备只看寄存器相对于各自基地址的偏移。无符号数相减时低于基址会回绕为大数。
+func (b *Bus) mmio(addr uint64, size int, v uint64, write bool) (uint64, error) {
+	switch {
+	case addr-b.UART.Base < uartSize && size == 1:
+		return b.UART.access(addr-b.UART.Base, byte(v), write)
+	case addr-b.CLINT.Base < clintSize:
+		return b.CLINT.access(addr-b.CLINT.Base, size, v, write)
+	case addr-b.PLIC.Base < plicSize && size == 4 && addr%4 == 0:
+		return b.PLIC.access(addr-b.PLIC.Base, uint32(v), write)
+	case addr == powerBase && (size == 2 || size == 4):
+		if write && (uint16(v) == 0x5555 || uint16(v) == 0x7777) {
+			b.Stopped = true
+		}
+		return 0, nil
+	}
+	for _, disk := range b.Disks {
+		if addr-disk.Base < 0x1000 {
+			return disk.Access(&b.RAM, addr-disk.Base, size, uint32(v), write)
+		}
+	}
+	return 0, fmt.Errorf("未映射地址或访问宽度错误 %#x (%d 字节)", addr, size)
+}

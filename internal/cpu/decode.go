@@ -1,0 +1,51 @@
+package cpu
+
+type instruction uint32
+
+func (i instruction) rd() uint32     { return uint32(i>>7) & 31 }
+func (i instruction) rs1() uint32    { return uint32(i>>15) & 31 }
+func (i instruction) rs2() uint32    { return uint32(i>>20) & 31 }
+func (i instruction) funct3() uint32 { return uint32(i>>12) & 7 }
+
+// 偏移量按二进制补码扩展到 64 位，可以直接与地址相加。
+func sext(x uint64, width int) uint64 { return uint64(int64(x<<(64-width)) >> (64 - width)) }
+func (i instruction) immI() uint64    { return sext(uint64(i>>20), 12) }
+func (i instruction) immU() uint64    { return sext(uint64(i&0xfffff000), 32) }
+func (i instruction) immS() uint64    { return sext(uint64(i>>25<<5)|uint64(i.rd()), 12) }
+func (i instruction) immB() uint64 {
+	// imm[12|11|10:5|4:1|0]，最低位恒为 0。
+	return sext(uint64((i>>31)<<12|(i>>7&1)<<11|(i>>25&63)<<5|(i>>8&15)<<1), 13)
+}
+func (i instruction) immJ() uint64 {
+	return sext(uint64((i>>31)<<20|i&0xff000|(i>>20&1)<<11|(i>>21&1023)<<1), 21)
+}
+
+type handler func(*step) error
+type operation struct {
+	name        string
+	mask, match instruction
+	execute     handler
+}
+
+// 每个扩展在自己的文件中维护表。固定编码位与指令速查表一致。
+var byOpcode [128][]*operation
+
+func init() {
+	// 先按低 7 位分组，保持原表中各指令的匹配顺序。
+	for _, table := range [][]operation{integerOps, mulOps, atomicOps, systemOps, floatOps} {
+		for n := range table {
+			op := &table[n]
+			opcode := op.match & 127
+			byOpcode[opcode] = append(byOpcode[opcode], op)
+		}
+	}
+}
+
+func decode(i instruction) *operation {
+	for _, op := range byOpcode[i&127] {
+		if i&op.mask == op.match {
+			return op
+		}
+	}
+	return nil
+}

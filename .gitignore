@@ -1,0 +1,18 @@
+# Local firmware and disk images
+/firmware/*.bin
+/firmware/*.elf
+/firmware/*.tar.xz
+/images/ubuntu-Image
+/images/busybox.cpio
+/images/*.img
+/images/*.img.gz
+/images/*.img.xz
+/images/*.iso
+/images/*.part
+/images/*.chunk
+
+# Local RISC-V reference builds
+/build/
+
+# Local IDE settings
+/.idea/
