@@ -171,7 +171,7 @@ go run . -autoinstall vms/lab
 
 重启前安装器提示 `Failed unmounting /cdrom`，随后正常重启并断开安装介质。登录后 `lsblk` 显示 `vda1` 挂载到 `/boot/efi`，`vda2` 挂载到 `/`。原有数据盘作为 `vdb` 恢复接入，内容和配置文件保持不变。两个账号均通过串口登录，`admin` 可用 `sudo` 和 SSH。cloud-init 完成后没有失败的 systemd 单元。
 
-关机后用优化版模拟器只传目录启动，约 4 分 44 秒到登录提示。该系统保留安装时的 `6.8.0-41-generic` 内核和 GRUB 倒计时。下文[性能对照](#缓存和指令融合实测)用的是另一台更新过内核和引导配置的机器。
+当时关机后只传目录启动，约 4 分 44 秒到登录提示。该系统保留安装时的 `6.8.0-41-generic` 内核和 GRUB 倒计时。下文[性能对照](#纯-go-解释器实测)用的是另一台更新过内核和引导配置的机器。
 
 ### 登录与 SSH
 
@@ -204,6 +204,20 @@ go run . vms/manual images/jammy-live-server-riscv64.raw
 4. 设置用户名、主机名和密码，按需选择 OpenSSH。安装完成后按屏幕提示重启。模拟器收到重启请求后会断开安装盘，保留配置中的磁盘。若选关机，则下次直接执行 `go run . vms/manual`。
 
 单独启动时系统盘通常从 `vdb` 变为 `vda`。Ubuntu 使用 UUID 查找根分区，所以不依赖盘符。每次启动由引导程序读取盘上的内核和 initrd，不用在 Windows 里另存一份 Linux 内核。
+
+### 能否跳过安装
+
+以下是只读调查。当前程序支持安装到新盘，或从已有的原始系统盘启动。还没有导入云镜像或克隆模板的命令。
+
+| 介质 | 实际检查到的内容 | 直接写到硬盘的结果 |
+| --- | --- | --- |
+| [Ubuntu 22.04.5 安装镜像](https://cdimage.ubuntu.com/releases/jammy/release/) | 解压后有 EFI 分区和 `Live Media` 分区。`/casper` 里有安装内核、initrd 和多层 SquashFS。 | 复制出另一份安装盘。分区、部署根文件系统、配置引导和账号仍要执行。 |
+| 本项目已安装的 `system.img` | GPT、`EFI/BOOT/BOOTRISCV64.EFI`、GRUB 和 ext4 根分区。 | 关机后的独立副本可以沿用现有引导流程，也会复制机器身份和登录信息。 |
+| [Jammy RISC-V 云镜像](https://cloud-images.ubuntu.com/releases/jammy/release/) | 抽查 2026-12-13 的 `ubuntu-22.04-server-cloudimg-riscv64.img`。文件头是 QCOW2，虚拟容量 4.5 GiB。根分区有 `/boot/extlinux/extlinux.conf` 和 `6.8.0-149-generic` 内核。EFI 分区的 `EFI/BOOT` 目录为空。 | 需要先用 [qemu-img](https://www.qemu.org/docs/master/tools/qemu-img.html#cmdoption-qemu-img-arg-convert) 转为 raw。本项目尚未验证这份镜像的分区扫描、内核加载及首次启动。 |
+
+**优先考虑已验证的关机模板。** 在宿主机复制模板，可以跳过客机安装器的解压、软件包配置和引导安装。普通复制仍需读写数据，支持稀疏文件或写时复制的文件系统可以进一步减少搬运量。每台机器需要独立的可写盘、新 MAC、主机名、[机器 ID](https://docs.cloud-init.io/en/latest/reference/cli.html#clean) 和 [SSH 主机密钥](https://docs.cloud-init.io/en/latest/reference/modules.html#ssh)。发布模板前还要清除个人文件、凭据和首次启动状态，并验证新实例会重新生成各自的身份。
+
+复制磁盘的逻辑可以通用，来宾系统仍需支持这块虚拟主板。本项目的 U-Boot 包含 [Extlinux](https://docs.u-boot.org/en/latest/develop/bootstd/extlinux.html) 支持。云镜像还要核对分区扫描、设备树、VirtIO 驱动、串口、扩容以及 [NoCloud 首次启动配置](https://docs.cloud-init.io/en/latest/reference/datasources/nocloud.html)。安装器用的 `autoinstall` 应答文件不能直接当作新实例的用户配置。按发行版在宿主机拆解安装介质、手工重做分区和引导，需要逐个维护适配。
 
 ### 历史安装记录
 
@@ -294,7 +308,7 @@ CPU 取指、加载或存储
 
 ### 磁盘是怎样接入的
 
-驱动在 RAM 中放好请求头、数据缓冲区和完成状态的地址，再通过 MMIO 通知磁盘。设备检查缓冲区范围并读写镜像，更新完成队列，最后经 PLIC 提醒 CPU。用 [块设备测试](../internal/virtio/block_test.go) 可以单独观察读写、只读保护和越界处理。当前支持 [VirtIO 1.x](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) 的单个分离式队列，扇区为 512 字节。
+驱动在 RAM 中放好请求头、数据缓冲区和完成状态的地址，再通过 MMIO 通知磁盘。设备检查缓冲区范围并读写镜像，更新完成队列，最后经 PLIC 提醒 CPU。用 [块设备测试](../internal/virtio/virtio_test.go) 可以单独观察读写、只读保护和越界处理。当前支持 [VirtIO 1.x](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html) 的单个分离式队列，扇区为 512 字节。
 
 每块盘有独立的队列、寄存器窗口、序列号和中断。第 n 块盘的窗口从 `0x10001000 + n × 0x1000` 开始，IRQ 为 n + 1，n 从 0 开始。最多接入八块盘，包括只读介质。分区表由 U-Boot、GRUB 和 Linux 读取。Go 只提供整盘扇区读写。
 
@@ -336,7 +350,7 @@ CPU 取指、加载或存储
 
 **外设分工**　[串口输入](../internal/vm/console.go)和[网络收发](../internal/vm/network.go)可以阻塞在宿主机 I/O 上，各自通过 goroutine 把结果交给整机。Go 负责把 goroutine 调度到宿主机线程上，一个设备无需独占一个线程。磁盘队列直接读写客机 RAM，完成后再通知中断。定时器跟随客机执行进度。将这些操作全部移入后台需要额外同步描述符、内存写入和中断顺序。
 
-一次单 hart 启动到登录提示用了 186 秒。其间 6945 次磁盘请求合计约 0.16 秒，串口输出到管道约 0.04 秒，汇总中断信号约 0.02 秒。磁盘请求已包含在约 0.19 秒的 MMIO 访问时间内。后台等键盘输入的时间与 CPU 执行重叠，不能加进启动耗时。若以后大量写盘时确实出现等待，可以让后台只做宿主机文件读写，再由主循环写回客机内存、更新队列和触发中断。
+新一轮测量中，单 hart 启动到登录提示用了 175.7 秒，6972 次磁盘请求合计约 0.18 秒。四 hart 启动用了 168.8 秒，其中只有一个 hart 就绪的轮次占了约 119.4 秒。[跨模拟器对照和耗时分析](性能对比.md)记录了样本范围和复测方法。
 
 ### 纯 Go 解释器实测
 
@@ -359,7 +373,7 @@ CPU 取指、加载或存储
 
 ### 缓存和指令融合实测
 
-这组历史数据的基线已经包含[连续执行和普通 RAM 快速访问](#连续执行与内存访问)。在 i5-14600KF 上使用 Windows、Go 1.27.1 和 `-pgo=off`。三个[小循环](../internal/machine/run_test.go)各跑六次，固定同一个宿主机逻辑 CPU，轮换执行顺序，取吞吐中位数。单位为百万条客机指令每秒，越高越好。
+这组历史数据的基线已经包含[连续执行和普通 RAM 快速访问](#连续执行与内存访问)。在 i5-14600KF 上使用 Windows、Go 1.27.1 和 `-pgo=off`。三个[小循环](../internal/machine/machine_test.go)各跑六次，固定同一个宿主机逻辑 CPU，轮换执行顺序，取吞吐中位数。单位为百万条客机指令每秒，越高越好。
 
 | 逐步加入的优化 | 整数 | 普通读写 | 连续栈读写 |
 | --- | ---: | ---: | ---: |
@@ -390,7 +404,7 @@ CPU 取指、加载或存储
 
 [地址转换缓存](../internal/cpu/mmu.go)同时记录物理页是否完全位于 RAM。整页通过权限检查后，后续同权限、同页内的[读写](../internal/cpu/access.go)可直接访问 RAM。多 hart 仍使用共享内存锁，写入仍会使取指副本和原子操作的保留失效。跨页访问要逐页检查，外设访问始终经过总线。
 
-不启动 Ubuntu 也能测[整数、访存和连续栈读写](../internal/machine/run_test.go)。在项目根目录运行下面的命令，`MIPS` 表示所有 hart 每秒合计完成的百万条客机指令数。`ns/op` 对应一整轮，每个 hart 执行 65536 步。三个循环的代码和数据都很小，适合在同一台宿主机上比较修改前后的解释器。
+不启动 Ubuntu 也能测[整数、访存和连续栈读写](../internal/machine/machine_test.go)。在项目根目录运行下面的命令，`MIPS` 表示所有 hart 每秒合计完成的百万条客机指令数。`ns/op` 对应一整轮，每个 hart 执行 65536 步。三个循环的代码和数据都很小，适合在同一台宿主机上比较修改前后的解释器。
 
 ```powershell
 go test -run '^$' -bench '^BenchmarkRun(Four)?$' -benchmem -count=3 ./internal/machine

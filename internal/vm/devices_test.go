@@ -10,6 +10,13 @@ import (
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
 )
 
+func checkErr(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestIdleInput(t *testing.T) {
 	m := machine.New(64, 1, 1)
 	m.Write(m.RAM.Base, 4, 0x10500073) // WFI
@@ -17,9 +24,7 @@ func TestIdleInput(t *testing.T) {
 	input := make(chan []byte, 2)
 	input <- []byte{'A'}
 	input <- []byte{0x1d} // Ctrl+]
-	if err := run(m, input, nil, nil); err != nil {
-		t.Fatal(err)
-	}
+	checkErr(t, run(m, input, nil, nil))
 	if string(m.UART.RX) != "A" || m.CLINT.MTime != 1 {
 		t.Fatal("已有串口输入时，时钟只能前进 WFI 本身占用的一步")
 	}
@@ -37,12 +42,16 @@ func TestRouterAddress(t *testing.T) {
 	}
 }
 
-func TestCPUConfig(t *testing.T) {
+func testRoot(t *testing.T) *os.Root {
+	t.Helper()
 	dir, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dir.Close()
+	checkErr(t, err)
+	t.Cleanup(func() { dir.Close() })
+	return dir
+}
+
+func TestCPUConfig(t *testing.T) {
+	dir := testRoot(t)
 	for _, tc := range []struct {
 		fields string
 		harts  int
@@ -57,34 +66,28 @@ func TestCPUConfig(t *testing.T) {
 		{`"cores":11,"threads_per_core":3,`, 0, false},
 	} {
 		data := "{" + tc.fields + `"disks":[{"file":"system.img"}]}`
-		if err := dir.WriteFile("config.json", []byte(data), 0600); err != nil {
-			t.Fatal(err)
-		}
+		checkErr(t, dir.WriteFile("config.json", []byte(data), 0600))
 		cfg, err := loadConfig(dir)
-		if (err != nil) != (tc.harts == 0) || err == nil && cfg.Cores*cfg.ThreadsPerCore != tc.harts {
-			t.Fatalf("拓扑 %s 解析结果错误 %v", data, err)
+		if tc.harts == 0 {
+			if err == nil {
+				t.Fatalf("应拒绝配置 %s", data)
+			}
+			continue
 		}
-		if err == nil && cfg.Svade != tc.svade {
-			t.Fatalf("Svade 开关解析错误 %s", data)
+		checkErr(t, err)
+		if cfg.Cores*cfg.ThreadsPerCore != tc.harts || cfg.Svade != tc.svade {
+			t.Fatalf("配置 %s 得到 %d 核 × %d 线程，Svade=%v", data, cfg.Cores, cfg.ThreadsPerCore, cfg.Svade)
 		}
 	}
 }
 
 func installFixture(t *testing.T) (*os.Root, config, string) {
 	t.Helper()
-	dir, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { dir.Close() })
+	dir := testRoot(t)
 	cfg, err := loadConfig(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
+	checkErr(t, err)
 	media := filepath.Join(dir.Name(), "install.raw")
-	if err := os.WriteFile(media, make([]byte, 512), 0600); err != nil {
-		t.Fatal(err)
-	}
+	checkErr(t, os.WriteFile(media, make([]byte, 512), 0600))
 	return dir, cfg, media
 }
 
@@ -100,9 +103,7 @@ func TestInstallDisks(t *testing.T) {
 		t.Fatal("接入失败后不应留下新建空盘")
 	}
 	cfg.Disks = cfg.Disks[:1]
-	if err := cfg.attach(m, dir, media, nil); err != nil {
-		t.Fatal(err)
-	}
+	checkErr(t, cfg.attach(m, dir, media, nil))
 	a, b := m.Disks[0], m.Disks[1]
 	if !a.ReadOnly || b.ReadOnly || b.SizeBytes != 16<<30 || a.Serial == b.Serial || a.IRQ == b.IRQ || m.Net == nil || m.Net.IRQ != 9 {
 		t.Fatal("安装盘和空白目标盘配置错误")
@@ -127,9 +128,7 @@ func TestAutoInstall(t *testing.T) {
 	m := machine.New(64, 1, 1)
 	defer m.Close()
 	auto := &autoInstall{}
-	if err := cfg.attach(m, dir, media, auto); err != nil {
-		t.Fatal(err)
-	}
+	checkErr(t, cfg.attach(m, dir, media, auto))
 	if len(m.Disks) != 3 || !m.Disks[0].ReadOnly || m.Disks[1].ReadOnly || !m.Disks[2].ReadOnly {
 		t.Fatal("自动安装时应只有系统盘可写")
 	}
@@ -137,9 +136,7 @@ func TestAutoInstall(t *testing.T) {
 		t.Fatal("自动安装时不应碰额外的数据盘")
 	}
 	seed, err := readSmall(dir, auto.seed)
-	if err != nil {
-		t.Fatal(err)
-	}
+	checkErr(t, err)
 	for _, want := range []string{
 		"CIDATA", "meta-data", "user-data", "#cloud-config", "serial: '" + m.Disks[1].Serial + "'",
 		"name: admin", "name: root", "install-server: true", "allow-pw: true",

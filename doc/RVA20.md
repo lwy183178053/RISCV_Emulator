@@ -9,18 +9,18 @@
 | 要求 | 实现与验证 |
 | --- | --- |
 | RV64I，小端 | [整数指令](../internal/cpu/rv64i.go)、[小端 RAM](../internal/memory/ram.go)。ACT 的 I 组 51 个程序通过。 |
-| ECALL | 应用发起系统调用。[陷阱测试](../internal/cpu/system_test.go)检查 U → S 和 SRET 返回，Ubuntu 运行真实用户程序。 |
-| FENCE.TSO | 按更强的普通 FENCE 处理。访存同步完成，无延迟提交的写缓冲。[测试](../internal/cpu/system_test.go)执行编码 `0x8330000F`。 |
+| ECALL | 应用发起系统调用。[陷阱测试](../internal/cpu/privileged_test.go)检查 U → S 和 SRET 返回，Ubuntu 运行真实用户程序。 |
+| FENCE.TSO | 按更强的普通 FENCE 处理。访存同步完成，无延迟提交的写缓冲。[测试](../internal/cpu/privileged_test.go)执行编码 `0x8330000F`。 |
 | M | [乘除法](../internal/cpu/rv64m.go)覆盖高半乘积、除零和符号溢出。ACT 的 M、Zmmul 组通过。 |
 | A | [LR/SC 与 AMO](../internal/cpu/rv64a.go)支持 W、D 和 aq、rl 排序位。ACT 的 Zalrsc、Zaamo 组通过。 |
 | F、D | [单、双精度](../internal/cpu/rv64fd.go)支持 5 种舍入模式、NaN 装箱和异常标志。ACT 的 F 组 82 个、D 组 114 个通过。 |
 | C | [压缩指令](../internal/cpu/rv64c.go)展开后复用原指令逻辑，陷阱保留原始编码。ACT 的 Zca、Zcd 组通过。 |
 | Zicsr | [CSR](../internal/cpu/csr.go)检查访问特权、只读属性、置位与清位。ACT 6 个程序通过。 |
-| Zicntr | `cycle`、`time`、`instret` 及两级访问控制。[计数测试](../internal/cpu/system_test.go)覆盖计数暂停、写回和禁止访问。 |
+| Zicntr | `cycle`、`time`、`instret` 及两级访问控制。[计数测试](../internal/cpu/privileged_test.go)覆盖计数暂停、写回和禁止访问。 |
 | Ziccif | [取指](../internal/cpu/step.go)保证自然对齐的 16、32 位读取完整。并行时读带版本的整页副本，局部 PMP 权限下也一次读取对齐指令。见 [TestAtomicInstructionFetch](../internal/cpu/step_test.go)。 |
-| Ziccrse | [同页干扰测试](../internal/machine/bus_test.go)在 1、2 hart 下各做 100 次 LR、相距 256 字节写入、SC，每次成功。竞争同一地址时只有一个 hart 写回成功。 |
-| Ziccamoa | 主内存支持交换、加、位运算和有符号、无符号极值操作。[四 hart 并发加法](../internal/machine/run_test.go)验证不丢更新。 |
-| Za128rs | [保留区域](../internal/memory/shared.go)为自然对齐、连续的 64 字节。普通写、AMO、页表回写、[磁盘](../internal/virtio/block_test.go)和[网卡](../internal/virtio/net_test.go)只清除重叠区域。 |
+| Ziccrse | [同页干扰测试](../internal/machine/machine_test.go)在 1、2 hart 下各做 100 次 LR、相距 256 字节写入、SC，每次成功。竞争同一地址时只有一个 hart 写回成功。 |
+| Ziccamoa | 主内存支持交换、加、位运算和有符号、无符号极值操作。[四 hart 并发加法](../internal/machine/machine_test.go)验证不丢更新。 |
+| Za128rs | [保留区域](../internal/memory/shared.go)为自然对齐、连续的 64 字节。普通写、AMO、页表回写、[磁盘](../internal/virtio/virtio_test.go)和[网卡](../internal/virtio/virtio_test.go)只清除重叠区域。 |
 | Zicclsm | [普通访存](../internal/cpu/access.go)支持未对齐和跨页。ACT 的 Misalign、MisalignF、MisalignD、MisalignZca 共 20 个程序通过。 |
 
 普通 RAM 允许未对齐访问。根据特权架构 1.11 第 3.5.3 节，本机对未对齐的 LR 报加载访问错误 5，对 SC、AMO 报存储访问错误 7，避免将原子操作拆成几次普通访存。设备寄存器仍遵守各设备的地址和宽度规则。
@@ -34,10 +34,10 @@
 | Ss1p11 | 按 1.11 核对 [S 级 CSR](../internal/cpu/csr.go)、[中断](../internal/cpu/interrupt.go)、[陷阱与返回](../internal/cpu/trap.go)、WFI、SFENCE.VMA 和地址转换。另跑了 `rv64si` 的 7 个程序。 |
 | Svbare | `satp.MODE=0` 直接使用物理地址，仍执行 PMP 权限检查。ACT 的 Svbare 组通过。 |
 | Sv39 | [三级页表](../internal/cpu/mmu.go)检查地址符号扩展、用户权限、SUM、MXR、大页对齐、跨页故障和切换映射。支持 4 KiB、2 MiB、1 GiB 页。 |
-| Svade | 缺 A 时取指、读、写分别报 12、13、15，写入缺 D 时也报 15。页表项保持原值。ACT 的 S、U 两个程序和 [TestSvade](../internal/cpu/mmu_test.go)通过。 |
+| Svade | 缺 A 时取指、读、写分别报 12、13、15，写入缺 D 时也报 15。页表项保持原值。ACT 的 S、U 两个程序和 [TestSvade](../internal/cpu/privileged_test.go)通过。 |
 | Ssccptr | 模拟 MMU 从主内存读取 8 字节页表项，检查 [PMP](../internal/cpu/pmp.go)。ACT 的 SvPMP 组覆盖页表读取权限。 |
-| Sstvecd | `stvec` 可直接指向任意有效的四字节对齐虚拟地址。[零地址测试](../internal/cpu/system_test.go)实际执行了映射在零地址的处理程序。 |
-| Sstvala | [异常值测试](../internal/cpu/system_test.go)检查故障虚拟地址、跨页取指后半字、16 位非法指令及最长 32 位的原始指令位。支持 EBREAK 和 C.EBREAK，未实现独立的硬件调试触发器。 |
+| Sstvecd | `stvec` 可直接指向任意有效的四字节对齐虚拟地址。[零地址测试](../internal/cpu/privileged_test.go)实际执行了映射在零地址的处理程序。 |
+| Sstvala | [异常值测试](../internal/cpu/privileged_test.go)检查故障虚拟地址、跨页取指后半字、16 位非法指令及最长 32 位的原始指令位。支持 EBREAK 和 C.EBREAK，未实现独立的硬件调试触发器。 |
 
 在 [config.json](Ubuntu启动.md#虚拟机目录与配置) 中省略 `svade` 或设置为 `true` 即使用上述行为。显式设为 `false` 时，全部 hart 改用硬件自动更新 A/D，设备树不再声明 Svade。此配置不满足 RVA20S64 的 Svade 要求。
 
