@@ -1,19 +1,17 @@
 package softfloat
 
-import "math/big"
-
 func (f Format) Convert(src Format, a uint64, mode Mode) (uint64, uint64) {
 	if src.isNaN(a) {
 		return f.NaN, src.nanFlags(a)
 	}
-	sign := uint64(0)
-	if a&src.Sign != 0 {
-		sign = f.Sign
+	x := src.unpack(a)
+	if x.sign != 0 {
+		x.sign = f.Sign
 	}
 	if src.isInf(a) {
-		return sign | f.inf, 0
+		return x.sign | f.inf, 0
 	}
-	return f.round(src.rat(a), sign, mode)
+	return f.pack(x, mode)
 }
 
 func (f Format) FromInt(a uint64, width int, unsigned bool, mode Mode) (uint64, uint64) {
@@ -24,43 +22,39 @@ func (f Format) FromInt(a uint64, width int, unsigned bool, mode Mode) (uint64, 
 			a = uint64(int32(a))
 		}
 	}
-	v := new(big.Rat)
-	if unsigned {
-		v.SetUint64(a)
-	} else {
-		v.SetInt64(int64(a))
+	x := finite{hi: a, exp: 63}
+	if !unsigned && int64(a) < 0 {
+		x.sign = f.Sign
+		x.hi = -a
 	}
-	return f.round(v, 0, mode)
+	return f.pack(x.normalize(), mode)
 }
 
 // 先按指定模式舍入，再检查是否超出目标整数范围。溢出只置 NV。
 func (f Format) ToInt(a uint64, width int, unsigned bool, mode Mode) (uint64, uint64) {
-	low, high := new(big.Int), new(big.Int)
-	if unsigned {
-		high.Lsh(big.NewInt(1), uint(width))
-	} else {
-		high.Lsh(big.NewInt(1), uint(width-1))
-		low.Neg(high)
+	low, high := uint64(0), uint64(1)<<width-1
+	if !unsigned {
+		high >>= 1
+		low = ^high // 用补码保存有符号下限，-low 是它的绝对值。
 	}
-	high.Sub(high, big.NewInt(1))
-	if f.isNaN(a) || a == f.inf {
-		return high.Uint64(), NV
+	if f.isNaN(a) {
+		return high, NV
 	}
-	if f.isInf(a) {
-		return uint64(low.Int64()), NV
+	x := f.unpack(a)
+	// 无穷大的指数也超过 63，和超出 64 位的有限数一起处理。
+	if x.exp <= 63 {
+		// |x| 小于 1 时仍要保留它和 0.5 的大小关系。
+		m := jam(x.hi, max(0, -x.exp))
+		q, flags := roundedInt(m, 63-max(0, x.exp), x.sign != 0, mode)
+		if x.sign != 0 && q <= -low {
+			return -q, flags
+		}
+		if x.sign == 0 && q <= high {
+			return q, flags
+		}
 	}
-	n, flags := roundedInt(f.rat(a), 0, mode)
-	if a&f.Sign != 0 {
-		n.Neg(n)
+	if x.sign != 0 {
+		return low, NV
 	}
-	if n.Cmp(low) < 0 {
-		return uint64(low.Int64()), NV
-	}
-	if n.Cmp(high) > 0 {
-		return high.Uint64(), NV
-	}
-	if unsigned {
-		return n.Uint64(), flags
-	}
-	return uint64(n.Int64()), flags
+	return high, NV
 }

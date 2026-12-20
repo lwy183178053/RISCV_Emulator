@@ -1,6 +1,7 @@
 package cpu
 
 import (
+	"sync/atomic"
 	"testing"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/memory"
@@ -19,6 +20,65 @@ func setup() (*CPU, *memory.RAM) {
 	c.writeCSR(pmpaddr0, ^uint64(0))
 	c.writeCSR(pmpcfg0, 0x1f)
 	return c, r
+}
+
+func TestStackSequence(t *testing.T) {
+	for _, shared := range []bool{false, true} {
+		r := memory.New(0x80000000, 2*pageSize, shared)
+		checkStackSequence(t, &r)
+	}
+}
+
+func checkStackSequence(t *testing.T, r *memory.RAM) {
+	t.Helper()
+	c := new(CPU)
+	c.Reset(r.Base, testBus{r})
+	var steps uint64
+	var changes atomic.Uint64
+
+	// 前两条 C.LDSP 读栈页的最后 8 字节，第三条越界。
+	end := r.Base + uint64(len(r.Data))
+	c.X[2] = end - 8
+	r.Write(end-8, 8, 42)
+	r.Write(c.PC, 8, 0x622261826082)
+	_, err := c.RunUntil(&steps, 3, &changes, 0)
+	requireFault(t, err, 5, end)
+	if steps != 2 || c.PC != r.Base+4 || c.X[1] != 42 || c.X[3] != 42 {
+		t.Fatal("跨页时必须保留已经完成的两次读取，异常 PC 指向第三条")
+	}
+
+	// 栈和代码在同一页。第二条 C.SDSP 把第三条改成 C.ADDI x1, 1。
+	c.PC, c.X[2], c.X[5] = r.Base+4, r.Base+8, 0x0085
+	r.Write(c.PC, 8, 0xe41ae016e80e)
+	if _, err := c.RunUntil(&steps, 5, &changes, 0); err != nil || c.X[1] != 43 {
+		t.Fatal("必须执行栈写入后的新指令", err)
+	}
+}
+
+func TestSharedStack(t *testing.T) {
+	r := memory.New(0x80000000, 2*pageSize, true)
+	c := new(CPU)
+	c.Reset(r.Base, testBus{&r})
+	sp := r.Base + pageSize
+	c.X[2], c.X[1], c.X[8], c.X[9], c.X[18] = sp, 1, 8, 9, 18
+	r.Write(c.PC, 8, 0xec4ae826e422e006) // 连续四条 C.SDSP
+	old, _ := r.Code(sp, new(memory.CodeCache))
+	r.LoadReserved(1, sp+16, 8)
+	r.LoadReserved(2, sp+64, 8)
+
+	var steps uint64
+	_, err := c.RunUntil(&steps, 3, new(atomic.Uint64), 0)
+	if err != nil || steps != 3 || c.PC != r.Base+6 || c.CSR[minstret] != 3 {
+		t.Fatalf("栈写入超出执行预算，steps=%d PC=%#x err=%v", steps, c.PC, err)
+	}
+	for i, want := range []uint64{1, 8, 9, 0} {
+		if v, _ := r.Read(sp+uint64(i)*8, 8); v != want {
+			t.Fatalf("栈槽 %d 得到 %d，期望 %d", i, v, want)
+		}
+	}
+	if !old.Changed(&r) || r.StoreConditional(1, sp+16, 8, 0) || !r.StoreConditional(2, sp+64, 8, 1) {
+		t.Fatal("连续写入必须使取指副本和重叠的 LR 失效")
+	}
 }
 
 func runWord(t *testing.T, c *CPU, r *memory.RAM, code uint64) {
@@ -73,6 +133,45 @@ func TestInstructionPage(t *testing.T) {
 	requireFault(t, err, 1, c.PC)
 }
 
+// 另一个 hart 反复替换一条对齐指令，读到两次写入拼接出的编码就会得到错误的寄存器值。
+func TestAtomicInstructionFetch(t *testing.T) {
+	for _, tc := range []struct {
+		size int
+		a, b uint64
+	}{
+		{2, 0x4085, 0x4109},         // c.li x1,1 和 c.li x2,2
+		{4, 0x00100093, 0x00200113}, // addi x1,x0,1 和 addi x2,x0,2
+	} {
+		for _, partial := range []bool{false, true} {
+			c, r := setup()
+			*r = memory.New(r.Base, pageSize, true)
+			c.Priv = ModeS
+			if partial {
+				c.writeCSR(pmpaddr0, r.Base>>2)
+				c.writeCSR(pmpcfg0, 0x15) // NA4 只允许前 4 字节读和执行，不能复制整页。
+			}
+			r.WriteMapped(r.Base, tc.size, tc.a)
+			done := make(chan struct{})
+			go func() {
+				for range 2000 {
+					r.WriteMapped(r.Base, tc.size, tc.b)
+					r.WriteMapped(r.Base, tc.size, tc.a)
+				}
+				close(done)
+			}()
+			for range 2000 {
+				c.PC, c.X[1], c.X[2] = r.Base, 0, 0
+				_, err := c.Step()
+				if err != nil || !(c.X[1] == 1 && c.X[2] == 0 || c.X[1] == 0 && c.X[2] == 2) {
+					t.Errorf("宽度 %d，局部 PMP=%v，x1=%d x2=%d %v", tc.size, partial, c.X[1], c.X[2], err)
+					break
+				}
+			}
+			<-done
+		}
+	}
+}
+
 func TestWordAndMultiply(t *testing.T) {
 	all := ^uint64(0)
 	if addw(0x7fffffff, 1) != 0xffffffff80000000 || sraw(0x80000000, 63) != all || srlw(all, 32) != all {
@@ -92,7 +191,6 @@ func TestWordAndMultiply(t *testing.T) {
 func TestAtomic(t *testing.T) {
 	c, r := setup()
 	c.X[1], c.X[2] = r.Base+128, 4
-	// 在 LR 前一次性装入指令，避免装载代码本身使保留失效。
 	const lrW, scW, addW = 0x1000a1af, 0x1820a1af, 0x0620a1af
 	for i, code := range []uint64{lrW, scW, scW, lrW, scW, addW} {
 		r.Write(c.PC+uint64(4*i), 4, code)

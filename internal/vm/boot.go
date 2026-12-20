@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -14,13 +15,23 @@ import (
 )
 
 // Boot 只预装固件和引导程序。U-Boot 查找 EFI，GRUB 从磁盘读取内核和 initrd。
-func Boot(path, media string) error {
+func Boot(path, media string, unattended bool) error {
+	var auto *autoInstall
+	if unattended {
+		auto = &autoInstall{}
+		if media == "" {
+			media = DefaultMedia
+		}
+	}
 	if media != "" {
 		if strings.EqualFold(filepath.Ext(media), ".gz") {
 			return fmt.Errorf("请先解压安装镜像")
 		}
 		info, err := os.Stat(media)
 		if err != nil {
+			if media == DefaultMedia && os.IsNotExist(err) {
+				return fmt.Errorf("请先用 tools/prepare-uboot.sh 准备安装镜像，%w", err)
+			}
 			return err
 		}
 		if !info.Mode().IsRegular() || info.Size() == 0 || info.Size()%512 != 0 {
@@ -32,14 +43,19 @@ func Boot(path, media string) error {
 	}
 	dir, err := os.OpenRoot(path)
 	if err != nil {
-		return fmt.Errorf("打开虚拟机目录失败，首次安装请同时传入安装镜像，%w", err)
+		return fmt.Errorf("打开虚拟机目录失败，首次安装请用 -autoinstall 或指定安装镜像，%w", err)
 	}
 	defer dir.Close()
 	cfg, err := loadConfig(dir)
 	if err != nil {
 		return err
 	}
-	if len(cfg.Disks) > machine.MaxDisks || media != "" && len(cfg.Disks) == machine.MaxDisks {
+	// 手动安装要同时接入所有配置盘。自动安装只接入系统盘和两块只读介质。
+	disks := len(cfg.Disks)
+	if media != "" && auto == nil {
+		disks++
+	}
+	if disks > machine.MaxDisks {
 		return fmt.Errorf("含安装介质最多接入 %d 块磁盘", machine.MaxDisks)
 	}
 	sbi, err := firmware(dir, cfg.OpenSBI)
@@ -59,28 +75,45 @@ func Boot(path, media string) error {
 	for {
 		m := machine.New(cfg.MemoryMiB<<20, cfg.Cores, cfg.ThreadsPerCore)
 		m.Model = cfg.Model
-		if err := cfg.attach(m, dir, media); err != nil {
-			return err
-		}
-		err = m.Boot(sbi, uboot)
+		m.HardwareAD = !cfg.Svade
+		err = cfg.attach(m, dir, media, auto)
 		if err == nil {
-			err = run(m, input, cfg.Network)
+			err = m.Boot(sbi, uboot)
+			// 带安装介质时，只有独占新建系统盘才会走到这里。上电失败时它仍是空盘。
+			if err != nil && media != "" {
+				m.CloseDisks()
+				dir.Remove(cfg.Disks[0].File)
+			}
+		}
+		if err == nil {
+			err = run(m, input, cfg.Network, auto)
 		}
 		m.Close()
+		if auto != nil && auto.seed != "" {
+			if removeErr := dir.Remove(auto.seed); err == nil {
+				err = removeErr
+			}
+		}
 		if err != nil || !m.Reboot {
 			return err
 		}
+		// 重启前先回收上一轮的 RAM，避免同时占用两份客机内存。
+		runtime.GC()
 		// 安装后第一次重启相当于拔掉安装 U 盘。
 		if media != "" {
 			media = ""
-			fmt.Println("已断开安装介质，正在从系统盘重启")
+			auto = nil
+			fmt.Print("已断开安装介质，正在从系统盘重启\r\n")
 		}
 	}
 }
 
-func run(m *machine.Machine, input <-chan []byte, network *network) error {
+func run(m *machine.Machine, input <-chan []byte, network *network, auto *autoInstall) error {
 	var events chan netEvent
-	if network != nil {
+	// 默认安装离线完成，重启后再连接路由器，避免安装过程依赖外网。
+	if auto != nil {
+		fmt.Print("正在自动安装 Ubuntu Server，完成后自动重启。SSH 已配置为开机启动，默认密码仅限可信的实验网络。\r\n")
+	} else if network != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		events = make(chan netEvent, 64)
 		var link sync.WaitGroup
@@ -94,11 +127,15 @@ func run(m *machine.Machine, input <-chan []byte, network *network) error {
 
 	for !m.Stopped {
 		// 分批同步各 hart，减少 goroutine 唤醒。批内仍按定时器和设备变化采样中断。
-		idleTicks, err := m.Run(16384)
+		idleTicks, err := m.Run(machine.DefaultQuantum)
 		if err != nil {
 			return err
 		}
 		if len(m.UART.TX) != 0 {
+			if auto != nil && auto.foundMenu(m.UART.TX) {
+				m.UART.RX = append(m.UART.RX, grubInstall...)
+				auto = nil
+			}
 			if _, err := os.Stdout.Write(m.UART.TX); err != nil {
 				return err
 			}

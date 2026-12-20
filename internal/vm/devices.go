@@ -8,7 +8,10 @@ import (
 )
 
 // 安装介质来自命令行，只参与首次上电。配置里的第一块盘始终是系统盘。
-func (cfg config) attach(m *machine.Machine, dir *os.Root, media string) (err error) {
+func (cfg config) attach(m *machine.Machine, dir *os.Root, media string, auto *autoInstall) (err error) {
+	if auto != nil && media == "" {
+		return fmt.Errorf("自动安装需要只读安装镜像")
+	}
 	if cfg.Network != nil {
 		if err := cfg.Network.attach(m); err != nil {
 			return err
@@ -39,7 +42,7 @@ func (cfg config) attach(m *machine.Machine, dir *os.Root, media string) (err er
 		f, fresh, err := d.open(dir, system, media != "")
 		if err != nil {
 			if system && os.IsNotExist(err) {
-				return fmt.Errorf("找不到系统盘 %s，首次安装请在目录后加上安装镜像路径，%w", d.File, err)
+				return fmt.Errorf("找不到系统盘 %s，首次安装请在目录前加 -autoinstall 或在目录后指定安装镜像，%w", d.File, err)
 			}
 			return err
 		}
@@ -54,6 +57,10 @@ func (cfg config) attach(m *machine.Machine, dir *os.Root, media string) (err er
 		}
 		if err := m.AttachDisk(f, d.ReadOnly); err != nil {
 			return err
+		}
+		if auto != nil {
+			// 只把刚创建的系统盘交给自动安装器。其余数据盘等安装后再接入。
+			return auto.attach(m, dir)
 		}
 	}
 	return nil
@@ -81,7 +88,7 @@ func (d disk) create(dir *os.Root) (*os.File, bool, error) {
 	}
 	f, err := dir.OpenFile(d.File, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if os.IsExist(err) {
-		return nil, false, fmt.Errorf("%s 已存在。启动已有系统请去掉安装镜像，重新安装请指定新目录", d.File)
+		return nil, false, fmt.Errorf("%s 已存在。启动已有系统请只传虚拟机目录，重新安装请指定新目录", d.File)
 	}
 	if err != nil {
 		return nil, false, err

@@ -23,8 +23,11 @@ func (i instruction) immJ() uint64 {
 type handler func(*step) error
 
 type decoded struct {
-	i   instruction // 可直接交给执行函数的 32 位编码
-	run handler
+	i instruction // 可直接交给执行函数的 32 位编码
+	// 压缩栈指令的寄存器号、访问类型和相对 sp 的字节偏移。其他指令留零。
+	reg, stack byte
+	offset     uint16
+	run        handler
 }
 
 type operation struct {
@@ -48,7 +51,16 @@ func init() {
 	for raw := range compressedTable {
 		if raw&3 != 3 {
 			i := expand(instruction(raw))
-			compressedTable[raw] = decoded{i, decode(i)}
+			d := decoded{i: i, run: decode(i)}
+			switch raw & 0xe003 {
+			case 0x6002: // C.LDSP，rd=0 非法，rd=2 会改变后续指令的基址。
+				if rd := i.rd(); rd != 0 && rd != 2 {
+					d.reg, d.stack, d.offset, d.run = byte(rd), readPerm, uint16(i.immI()), stackOp
+				}
+			case 0xe002: // C.SDSP
+				d.reg, d.stack, d.offset, d.run = byte(i.rs2()), writePerm, uint16(i.immS()), stackOp
+			}
+			compressedTable[raw] = d
 		}
 	}
 }

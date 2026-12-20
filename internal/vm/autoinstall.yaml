@@ -1,0 +1,40 @@
+#cloud-config
+autoinstall:
+  version: 1
+  source:
+    id: ubuntu-server-minimal
+    search_drivers: false
+  # 只用于本机实验网络。两个账号的初始密码均为 123456。
+  user-data:
+    hostname: rv64
+    manage_etc_hosts: true
+    users:
+      - name: admin
+        groups: [adm, sudo]
+        shell: /bin/bash
+        lock_passwd: false
+        passwd: '$6$jAfY7fpjnV8tGz/s$V1WCa3AGaDQTgwI0NBakEge0f9aYpCCCPJz9N7Q7OSRhakkkhjcE/5u1LAgDN5qp4EEphRVm2m.Nvhwo4gKj50'
+    chpasswd:
+      expire: false
+      users:
+        - name: root
+          type: hash
+          password: '$6$X4fybLhX9fRPT/Dv$Zw6XV1kkQBjrbV5bFusFTvuJNGYyBMMQAMy1YeWLX4do1rKd7AB3BzFE7AD9cyYRpfUAUtbjDmambsqNeKVGf.'
+  storage:
+    layout:
+      name: direct
+      match:
+        serial: '%s'
+  network:
+    version: 2
+    ethernets:
+      virtio:
+        match:
+          driver: virtio_net
+        dhcp4: true
+        dhcp-identifier: mac
+        optional: true
+  ssh:
+    install-server: true
+    allow-pw: true
+  shutdown: reboot

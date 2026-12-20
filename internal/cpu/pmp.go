@@ -21,7 +21,13 @@ func (c *CPU) config(i int) byte {
 	return byte(c.CSR[pmpcfg0+2*(i/8)] >> (8 * (i % 8)))
 }
 
+type pmpRange struct {
+	lo, hi uint64
+	cfg    byte
+}
+
 func (c *CPU) writePMP(addr uint32, value uint64) {
+	defer c.cachePMP()
 	if addr >= pmpaddr0 {
 		i := int(addr - pmpaddr0)
 		// 锁定的 TOR 条目也会锁住前一条的地址（本条的下界）。
@@ -40,6 +46,20 @@ func (c *CPU) writePMP(addr uint32, value uint64) {
 			cfg &^= writePerm
 		}
 		c.CSR[addr] = c.CSR[addr]&^(uint64(255)<<shift) | cfg<<shift
+	}
+}
+
+// PMP 配置很少改变。写 CSR 时算好区间，访存时只需按原优先级检查。
+// TOR 的下界来自前一项，因此改一个地址也可能改变相邻的区间。
+func (c *CPU) cachePMP() {
+	c.pmpN = 0
+	for i := range pmpCount {
+		cfg := c.config(i)
+		lo, hi := c.region(i, cfg)
+		if lo < hi {
+			c.pmp[c.pmpN] = pmpRange{lo, hi, cfg}
+			c.pmpN++
+		}
 	}
 }
 
@@ -76,19 +96,14 @@ func (c *CPU) allowed(addr uint64, size int, perm byte, priv Privilege) bool {
 	if end < addr {
 		return false
 	}
-	for i := 0; i < pmpCount; i++ {
-		cfg := c.config(i)
-		if cfg&0x18 == 0 {
+	for _, region := range c.pmp[:c.pmpN] {
+		if addr >= region.hi || end <= region.lo {
 			continue
 		}
-		lo, hi := c.region(i, cfg)
-		if hi <= lo || addr >= hi || end <= lo {
-			continue
-		}
-		if addr < lo || end > hi {
+		if addr < region.lo || end > region.hi {
 			return false
 		}
-		return priv == ModeM && cfg&locked == 0 || cfg&perm == perm
+		return priv == ModeM && region.cfg&locked == 0 || region.cfg&perm == perm
 	}
 	return priv == ModeM
 }

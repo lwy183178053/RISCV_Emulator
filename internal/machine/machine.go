@@ -14,8 +14,9 @@ import (
 
 // 每个硬件线程有独立的寄存器、特权状态和地址转换缓存。
 type Hart struct {
+	// 每步都会写 port.steps，靠近本 hart 的 PC，避免与下一个 hart 争用缓存行。
+	port Bus
 	cpu.CPU
-	port    Bus
 	waiting bool
 	work    chan int
 	err     error
@@ -30,6 +31,7 @@ type Machine struct {
 	Model          string
 	Harts          []Hart
 	ThreadsPerCore int
+	HardwareAD     bool
 	Disks          []*virtio.Block
 	Net            *virtio.Net
 	Bus

@@ -2,6 +2,9 @@ package machine
 
 import "fmt"
 
+// 每轮每个 hart 最多执行的步数。定时器、WFI 和停机会提前结束执行。
+const DefaultQuantum = 64 * 1024
+
 // Run 让就绪的 hart 并行执行。只有一个 hart 就绪时直接在调用方运行。
 // 轮次之间所有 hart 都已暂停，主循环可安全地收发串口和网络数据。
 func (m *Machine) Run(quantum int) (uint64, error) {
@@ -19,8 +22,10 @@ func (m *Machine) Run(quantum int) (uint64, error) {
 			h.waiting = h.EnabledInterrupts() == 0
 		}
 		if !h.waiting {
+			if active == 0 {
+				runnable = id
+			}
 			active++
-			runnable = id
 		}
 		// 就绪的 hart 也可能在本轮中途执行 WFI。其他 hart 最多走到它的定时器到期。
 		if len(m.Harts) > 1 {
@@ -33,7 +38,7 @@ func (m *Machine) Run(quantum int) (uint64, error) {
 	if active == 1 {
 		m.RAM.RunAlone(func() { m.runHart(runnable, quantum) })
 	} else {
-		m.runParallel(quantum)
+		m.runParallel(runnable, active, quantum)
 	}
 	for id := range m.Harts {
 		h := &m.Harts[id]
@@ -45,9 +50,10 @@ func (m *Machine) Run(quantum int) (uint64, error) {
 	return m.idleTicks(), nil
 }
 
-// hart 0 使用当前 goroutine，其他 hart 各复用一个工作 goroutine。
-func (m *Machine) runParallel(quantum int) {
-	for id := 1; id < len(m.Harts); id++ {
+// 第一个就绪的 hart 在当前 goroutine 执行。即使 hart 0 休眠也少唤醒一个工作线程。
+func (m *Machine) runParallel(first, active, quantum int) {
+	m.round.Add(active - 1)
+	for id := first + 1; id < len(m.Harts); id++ {
 		h := &m.Harts[id]
 		if h.waiting {
 			continue
@@ -62,12 +68,9 @@ func (m *Machine) runParallel(quantum int) {
 				}
 			})
 		}
-		m.round.Add(1)
 		h.work <- quantum
 	}
-	if !m.Harts[0].waiting {
-		m.runHart(0, quantum)
-	}
+	m.runHart(first, quantum)
 	m.round.Wait()
 }
 
@@ -89,12 +92,11 @@ func (m *Machine) runHart(id, quantum int) {
 				return
 			}
 		}
-		idle, err := h.Step()
+		idle, err := h.RunUntil(&b.steps, next, &b.changes, seen)
 		if err != nil {
 			h.err = err
 			return
 		}
-		b.steps++
 		if idle {
 			h.waiting = true
 			return

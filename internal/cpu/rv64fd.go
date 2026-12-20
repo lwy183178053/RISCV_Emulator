@@ -2,8 +2,8 @@ package cpu
 
 import sf "github.com/lwy183178053/RISCV_Emulator/internal/softfloat"
 
-var single = sf.Single
-var double = sf.Double
+var single = &sf.Single
+var double = &sf.Double
 
 var floatOps = []operation{
 	{0x0000707F, 0x00002007, fp(single, fload)},               // FLW
@@ -70,22 +70,23 @@ var floatOps = []operation{
 	{0xFFF0707F, 0xF2000053, fp(double, moveToF)},             // FMV.D.X
 }
 
+// 只传递两个指针，避免每条浮点指令都在堆上分配临时对象。
 type fpStep struct {
 	*step
-	format sf.Format
+	format *sf.Format
 }
 
-func fp(f sf.Format, run func(*fpStep) error) handler {
+func fp(f *sf.Format, run func(fpStep) error) handler {
 	return func(s *step) error {
 		if s.CSR[mstatus]&fs == 0 {
 			return s.illegal()
 		}
-		return run(&fpStep{s, f})
+		return run(fpStep{s, f})
 	}
 }
 
 // 计算指令要求单精度值的高 32 位全为 1。按位搬运和存储直接读原始位。
-func (s *fpStep) readF(reg uint32) uint64 {
+func (s fpStep) readF(reg uint32) uint64 {
 	v := s.F[reg]
 	if s.format == single {
 		if v>>32 != 0xffffffff {
@@ -95,7 +96,7 @@ func (s *fpStep) readF(reg uint32) uint64 {
 	}
 	return v
 }
-func (s *fpStep) putF(v, flags uint64) error {
+func (s fpStep) putF(v, flags uint64) error {
 	if s.format == single {
 		v |= 0xffffffff00000000
 	}
@@ -104,7 +105,7 @@ func (s *fpStep) putF(v, flags uint64) error {
 	s.CSR[mstatus] |= fs
 	return nil
 }
-func (s *fpStep) integerResult(v, flags uint64) error {
+func (s fpStep) integerResult(v, flags uint64) error {
 	if flags != 0 {
 		s.CSR[fcsr] |= flags
 		s.CSR[mstatus] |= fs
@@ -113,7 +114,7 @@ func (s *fpStep) integerResult(v, flags uint64) error {
 }
 
 // rm 为 7 时使用 frm 的动态舍入模式，其余合法值直接指定舍入方式。
-func (s *fpStep) mode() (sf.Mode, error) {
+func (s fpStep) mode() (sf.Mode, error) {
 	rm := s.i.funct3()
 	if rm == 7 {
 		rm = uint32(s.CSR[fcsr]>>5) & 7
@@ -124,27 +125,27 @@ func (s *fpStep) mode() (sf.Mode, error) {
 	return sf.Mode(rm), nil
 }
 
-func (s *fpStep) size() int {
+func (s fpStep) size() int {
 	if s.format == single {
 		return 4
 	}
 	return 8
 }
 
-func fload(s *fpStep) error {
-	v, err := s.read(s.src1()+s.i.immI(), s.size(), readPerm)
+func fload(s fpStep) error {
+	v, err := s.loadReg(s.size())
 	if err != nil {
 		return err
 	}
 	return s.putF(v, 0)
 }
 
-func fstore(s *fpStep) error {
+func fstore(s fpStep) error {
 	return s.store(s.src1()+s.i.immS(), s.size(), s.F[s.i.rs2()])
 }
 
-func rounded(fn func(uint64, uint64, sf.Mode) (uint64, uint64)) func(*fpStep) error {
-	return func(s *fpStep) error {
+func rounded(fn func(uint64, uint64, sf.Mode) (uint64, uint64)) func(fpStep) error {
+	return func(s fpStep) error {
 		rm, err := s.mode()
 		if err != nil {
 			return err
@@ -152,14 +153,14 @@ func rounded(fn func(uint64, uint64, sf.Mode) (uint64, uint64)) func(*fpStep) er
 		return s.putF(fn(s.readF(s.i.rs1()), s.readF(s.i.rs2()), rm))
 	}
 }
-func sqrt(s *fpStep) error {
+func sqrt(s fpStep) error {
 	rm, err := s.mode()
 	if err != nil {
 		return err
 	}
 	return s.putF(s.format.Sqrt(s.readF(s.i.rs1()), rm))
 }
-func fma(s *fpStep) error {
+func fma(s fpStep) error {
 	rm, err := s.mode()
 	if err != nil {
 		return err
@@ -174,7 +175,7 @@ func fma(s *fpStep) error {
 	}
 	return s.putF(s.format.FMA(a, b, c, rm))
 }
-func signInject(s *fpStep) error {
+func signInject(s fpStep) error {
 	a, b := s.readF(s.i.rs1()), s.readF(s.i.rs2())
 	sign := b & s.format.Sign
 	if s.i.funct3() == 1 {
@@ -185,24 +186,24 @@ func signInject(s *fpStep) error {
 	}
 	return s.putF(a&^s.format.Sign|sign, 0)
 }
-func minMax(s *fpStep) error {
+func minMax(s fpStep) error {
 	return s.putF(s.format.MinMax(s.readF(s.i.rs1()), s.readF(s.i.rs2()), s.i.funct3() == 1))
 }
-func compare(s *fpStep) error {
+func compare(s fpStep) error {
 	return s.integerResult(s.format.Compare(s.readF(s.i.rs1()), s.readF(s.i.rs2()), s.i.funct3()))
 }
-func classify(s *fpStep) error { return s.putX(s.format.Class(s.readF(s.i.rs1()))) }
-func moveToX(s *fpStep) error {
+func classify(s fpStep) error { return s.putX(s.format.Class(s.readF(s.i.rs1()))) }
+func moveToX(s fpStep) error {
 	v := s.F[s.i.rs1()]
 	if s.format == single {
 		v = word(v)
 	}
 	return s.putX(v)
 }
-func moveToF(s *fpStep) error { return s.putF(s.src1(), 0) }
+func moveToF(s fpStep) error { return s.putF(s.src1(), 0) }
 
-func toInt(width int, unsigned bool) func(*fpStep) error {
-	return func(s *fpStep) error {
+func toInt(width int, unsigned bool) func(fpStep) error {
+	return func(s fpStep) error {
 		rm, err := s.mode()
 		if err != nil {
 			return err
@@ -214,8 +215,8 @@ func toInt(width int, unsigned bool) func(*fpStep) error {
 		return s.integerResult(v, flags)
 	}
 }
-func fromInt(width int, unsigned bool) func(*fpStep) error {
-	return func(s *fpStep) error {
+func fromInt(width int, unsigned bool) func(fpStep) error {
+	return func(s fpStep) error {
 		rm, err := s.mode()
 		if err != nil {
 			return err
@@ -223,7 +224,7 @@ func fromInt(width int, unsigned bool) func(*fpStep) error {
 		return s.putF(s.format.FromInt(s.src1(), width, unsigned, rm))
 	}
 }
-func convertFloat(s *fpStep) error {
+func convertFloat(s fpStep) error {
 	rm, err := s.mode()
 	if err != nil {
 		return err
@@ -232,5 +233,5 @@ func convertFloat(s *fpStep) error {
 	if s.format == single {
 		src.format = double
 	}
-	return s.putF(s.format.Convert(src.format, src.readF(s.i.rs1()), rm))
+	return s.putF(s.format.Convert(*src.format, src.readF(s.i.rs1()), rm))
 }

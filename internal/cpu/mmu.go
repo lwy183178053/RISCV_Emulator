@@ -5,6 +5,7 @@ import "github.com/lwy183178053/RISCV_Emulator/internal/memory"
 const (
 	pageSize = memory.PageSize
 	pageMask = pageSize - 1
+	busPage  = 1 << 7 // TLB 标签低 7 位是访问权限，下一位标记不能直读写的页
 	ppnMask  = (1 << 44) - 1
 
 	pteV = 1 << 0
@@ -47,15 +48,22 @@ func pageFault(perm byte, addr uint64) error {
 	return fault(code, addr, "Sv39 页错误")
 }
 
-func (s *step) resolve(addr uint64, size int, perm byte) (uint64, error) {
-	priv := s.effective(perm)
+func (s *step) lookup(addr uint64, perm byte) (*translation, uint64) {
 	// Bare 模式也要检查 PMP，固件和引导器可以复用整页的权限结果。
 	// 用页内偏移的低 7 位区分访问类型、有效特权级、SUM 和 MXR。
-	tag := addr&^pageMask | uint64(perm) | uint64(priv)<<3 | (s.CSR[mstatus]&(sum|mxr))>>13
-	entry := &s.tlb[(addr>>12^uint64(perm)<<5)&255]
-	if entry.tag == tag {
+	tag := addr&^pageMask | uint64(perm) | uint64(s.effective(perm))<<3 | (s.CSR[mstatus]&(sum|mxr))>>13
+	// 同一页的读、写、取指分开选槽，命中仍要核对完整的 tag。
+	index := (addr >> 12) ^ (uint64(perm) << 7)
+	return &s.tlb[index%uint64(len(s.tlb))], tag
+}
+
+func (s *step) resolve(addr uint64, size int, perm byte) (uint64, error) {
+	entry, tag := s.lookup(addr, perm)
+	// MMIO 也能复用地址转换。只有标签完全匹配的整页 RAM 才能绕过总线。
+	if entry.tag&^busPage == tag {
 		return entry.page | addr&pageMask, nil
 	}
+	priv := s.effective(perm)
 	page := addr &^ pageMask
 	if priv != ModeM && s.CSR[satp]>>60 == 8 {
 		var err error
@@ -67,7 +75,10 @@ func (s *step) resolve(addr uint64, size int, perm byte) (uint64, error) {
 	pa := page | addr&pageMask
 	// 只有整页通过 PMP 才缓存。更新 PMP 或 satp 时清空 TLB。
 	if s.allowed(page, pageSize, perm, priv) {
-		*entry = translation{tag, page}
+		if !s.ram.ContainsPage(page) {
+			tag |= busPage
+		}
+		*entry = translation{tag: tag, page: page}
 	} else if !s.allowed(pa, size, perm, priv) {
 		return 0, fault(accessCode(perm), addr, "PMP 拒绝访问")
 	}
@@ -112,11 +123,15 @@ retry:
 			flags |= pteD
 		}
 		if pte&flags != flags {
+			// Svade 将缺失的 A/D 位交给操作系统处理，不能先修改页表或缓存映射。
+			if !s.HardwareAD {
+				return 0, pageFault(perm, addr)
+			}
 			if !s.allowed(ptr, 8, writePerm, ModeS) {
 				return 0, fault(accessCode(perm), addr, "无法更新页表 A/D 位")
 			}
 			// 其他 hart 可能在查表期间换了映射。仅在原页表项未变时设置 A/D。
-			_, ok := s.ram.Atomic(ptr, 8, func(current, _ uint64) (uint64, bool) {
+			_, ok := s.ram.Atomic(ptr, 8, func(current uint64) (uint64, bool) {
 				return pte | flags, current == pte
 			})
 			if !ok {

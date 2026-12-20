@@ -17,13 +17,13 @@ func ebreak(s *step) error                          { return fault(3, s.PC, "EBR
 
 func (s *step) illegal() error {
 	raw := s.raw
-	if raw&3 != 3 || raw&31 == 31 {
-		raw &= 0xffff // 压缩指令或不支持的长编码只报告第一个半字。
+	if raw&3 != 3 {
+		raw &= 0xffff // 压缩指令只占低半字，其他编码最多报告 ILEN（32 位）。
 	}
 	return fault(2, uint64(raw), "非法指令或权限不足")
 }
 
-// 保存原权限和中断使能位，交给 MRET 或 SRET 恢复。入口为零时将错误返回给调用方。
+// 保存原权限和中断使能位，交给 MRET 或 SRET 恢复。
 func (c *CPU) takeTrap(e *Exception) bool {
 	status := c.CSR[mstatus]
 	code := e.Code &^ interruptBit
@@ -37,7 +37,8 @@ func (c *CPU) takeTrap(e *Exception) bool {
 		vector = c.CSR[stvec]
 	}
 	base := vector &^ 3
-	if base == 0 {
+	// 本机物理地址 0 没有固件，但 S 模式可将虚拟地址 0 映射到有效代码。
+	if !supervisor && base == 0 {
 		return false
 	}
 	// 本机把陷阱入口也算作一个周期，但这一步没有指令完成。

@@ -1,51 +1,54 @@
 package memory
 
 import (
+	"math/bits"
 	"sync"
 	"sync/atomic"
 )
 
-const PageSize = 4096
+const (
+	PageSize   = 4096
+	groupBits  = 10
+	groupCount = 1 << groupBits
+)
 
-// 物理页按页号分组共用锁，版本号则每页独立。写入其他页不会破坏 LR 的保留。
-type sharedRAM [256]pageGroup
+// 物理页按页号分组共用锁，取指副本按页检查版本，LR 保留单独按块跟踪。
+type sharedRAM struct {
+	groups   [groupCount]pageGroup
+	versions []atomic.Uint64
+}
 
 type pageGroup struct {
 	mu       sync.Mutex
-	versions []atomic.Uint64
-	_        [32]byte // 让相邻锁分开，避免不同 hart 反复争用同一条宿主缓存行。
+	reserved reservations
 }
 
 func New(base uint64, size int, shared bool) RAM {
-	r := RAM{Base: base, Data: make([]byte, size)}
+	r := RAM{Base: base, Data: make([]byte, size), parallel: shared}
 	if shared {
-		r.shared = new(sharedRAM)
-		groupBytes := len(r.shared) * PageSize
-		for i := range r.shared {
-			r.shared[i].versions = make([]atomic.Uint64, max(8, (size+groupBytes-1)/groupBytes))
-		}
+		r.shared = &sharedRAM{versions: make([]atomic.Uint64, (size+PageSize-1)/PageSize)}
 	}
 	return r
 }
 
 // 调度器确认只有一个 hart 在执行时，访存和 DMA 可省锁，写入仍会更新页版本。
 func (r *RAM) RunAlone(run func()) {
-	r.exclusive = true
-	defer func() { r.exclusive = false }()
+	was := r.parallel
+	r.parallel = false
+	defer func() { r.parallel = was }()
 	run()
 }
 
-func (r *RAM) parallel() bool { return r.shared != nil && !r.exclusive }
+// 混入高位，避免相隔整数 MiB 的栈或缓冲区总是命中同一把锁。
+func groupIndex(page uint64) uint64 {
+	return (page ^ (page >> groupBits)) % groupCount
+}
 
 func (s *sharedRAM) group(page uint64) *pageGroup {
-	return &s[page%uint64(len(s))]
+	return &s.groups[groupIndex(page)]
 }
 
-func (s *sharedRAM) version(page uint64) *atomic.Uint64 {
-	return &s.group(page).versions[page/uint64(len(s))]
-}
-
-// 版本 0 表示还没有取指副本或原子操作引用过这一页。持锁或独占 RAM 时才可初始化。
+// 版本 0 表示还没有取指副本引用过这一页。持锁或独占 RAM 时才可初始化。
 func observe(v *atomic.Uint64) uint64 {
 	if n := v.Load(); n != 0 {
 		return n
@@ -54,8 +57,9 @@ func observe(v *atomic.Uint64) uint64 {
 	return 1
 }
 
-func (s *sharedRAM) invalidate(page uint64) {
-	v := s.version(page)
+func (s *sharedRAM) invalidate(page, offset, length uint64) {
+	s.group(page).reserved.invalidate(offset, length)
+	v := &s.versions[page]
 	if v.Load() != 0 {
 		v.Add(1)
 	}
@@ -87,28 +91,67 @@ func (s *sharedRAM) write(offset uint64, data []byte, value uint64) {
 	mu := &s.group(page).mu
 	mu.Lock()
 	store(data, value)
-	s.invalidate(page)
+	s.invalidate(page, offset, uint64(len(data)))
 	mu.Unlock()
 }
 
+const reservationSize = 64
+
+// 每个位对应一个 hart，只遍历在本组登记过 LR 的槽位。空间占用与 RAM 容量无关。
+type reservations struct {
+	active uint64
+	block  [64]uint64
+}
+
+func (rs *reservations) invalidate(offset, length uint64) {
+	first, last := offset/reservationSize, (offset+length-1)/reservationSize
+	for mask := rs.active; mask != 0; mask &= mask - 1 {
+		id := bits.TrailingZeros64(mask)
+		if block := rs.block[id]; first <= block && block <= last {
+			rs.active &^= 1 << id
+		}
+	}
+}
+
+func (r *RAM) reservations(offset uint64) *reservations {
+	if r.shared == nil {
+		return &r.reserved
+	}
+	return &r.shared.group(offset / PageSize).reserved
+}
+
+func (r *RAM) LoadReserved(hart, addr uint64, size int) uint64 {
+	offset := addr - r.Base
+	v, _ := r.Atomic(addr, size, func(uint64) (uint64, bool) {
+		rs := r.reservations(offset)
+		rs.block[hart] = offset / reservationSize
+		rs.active |= 1 << hart
+		return 0, false
+	})
+	return v
+}
+
+func (r *RAM) StoreConditional(hart, addr uint64, size int, value uint64) bool {
+	offset := addr - r.Base
+	_, written := r.Atomic(addr, size, func(uint64) (uint64, bool) {
+		rs := r.reservations(offset)
+		return value, rs.active&(1<<hart) != 0 && rs.block[hart] == offset/reservationSize
+	})
+	return written
+}
+
 // Atomic 用于已检查地址和对齐的 AMO、LR/SC 和页表更新。并行时，读、判断和写回共用一把锁。
-func (r *RAM) Atomic(addr uint64, size int, update func(value, version uint64) (uint64, bool)) (uint64, bool) {
+func (r *RAM) Atomic(addr uint64, size int, update func(value uint64) (uint64, bool)) (uint64, bool) {
 	offset := addr - r.Base
 	page := offset / PageSize
 	data := r.Data[offset : offset+uint64(size)]
-	var version uint64
-	if r.shared != nil {
-		if !r.exclusive {
-			mu := &r.shared.group(page).mu
-			mu.Lock()
-			defer mu.Unlock()
-		}
-		version = observe(r.shared.version(page))
-	} else {
-		version = r.writes
+	if r.parallel {
+		mu := &r.shared.group(page).mu
+		mu.Lock()
+		defer mu.Unlock()
 	}
 	old := load(data)
-	v, write := update(old, version)
+	v, write := update(old)
 	if write {
 		store(data, v)
 		r.MarkWritten(addr, uint64(size))
@@ -129,12 +172,14 @@ type CodeCache [16]struct {
 	data [PageSize]byte
 }
 
+// Changed 在开始连续执行前检查。独占时直接引用 RAM，恢复并行前必须换成副本。
 func (p *CodePage) Changed(r *RAM) bool {
-	if p.version != nil {
-		return p.version.Load() != p.seen
-	}
-	// 独占时引用的是 RAM 原文。重新并行后必须先换成自己的副本。
-	return r.parallel()
+	return p.VersionChanged() || p.version == nil && r.parallel
+}
+
+// VersionChanged 检查取指副本是否过期。同一轮内并行状态不变，只需核对版本。
+func (p *CodePage) VersionChanged() bool {
+	return p.version != nil && p.version.Load() != p.seen
 }
 
 func (r *RAM) Code(addr uint64, cache *CodeCache) (CodePage, bool) {
@@ -142,14 +187,14 @@ func (r *RAM) Code(addr uint64, cache *CodeCache) (CodePage, bool) {
 	if data == nil {
 		return CodePage{}, false
 	}
-	if !r.parallel() {
+	if !r.parallel {
 		return CodePage{Data: (*[PageSize]byte)(data)}, true
 	}
 	page := (addr - r.Base) / PageSize
-	slot := &cache[page%uint64(len(cache))]
-	version := r.shared.version(page)
+	slot := &cache[(page^(page>>4))%uint64(len(cache))]
+	version := &r.shared.versions[page]
 	// 每个物理页的版本号有独立地址，可同时用作缓存标识。
-	if slot.version == version && !slot.Changed(r) {
+	if slot.version == version && !slot.VersionChanged() {
 		return slot.CodePage, true
 	}
 	mu := &r.shared.group(page).mu
@@ -160,34 +205,81 @@ func (r *RAM) Code(addr uint64, cache *CodeCache) (CodePage, bool) {
 	return slot.CodePage, true
 }
 
-// 一条 DMA 链可能跨任意多页。并行时按固定顺序锁住所有组，设备可直接访问 RAM。
-func (r *RAM) LockDMA() {
-	if r.parallel() {
-		for i := range r.shared {
-			r.shared[i].mu.Lock()
+// LockedPage 用于已通过整页权限检查的连续访存。释放前不能再访问其他页或外设。
+type LockedPage struct {
+	Data        *[PageSize]byte
+	TrackWrites bool // 写入后需要调用 MarkWritten
+	mu          *sync.Mutex
+}
+
+func (r *RAM) LockPage(addr uint64) LockedPage {
+	offset := addr - r.Base
+	p := LockedPage{Data: (*[PageSize]byte)(r.Data[offset:])}
+	if r.shared == nil {
+		p.TrackWrites = r.reserved.active != 0
+		return p
+	}
+	page := offset / PageSize
+	g := r.shared.group(page)
+	if r.parallel {
+		p.mu = &g.mu
+		p.mu.Lock()
+	}
+	// 新建 LR 保留和取指副本都要持有本组的锁，整批只需判断一次。
+	p.TrackWrites = g.reserved.active != 0 || r.shared.versions[page].Load() != 0
+	return p
+}
+
+func (p LockedPage) Unlock() {
+	if p.mu != nil {
+		p.mu.Unlock()
+	}
+}
+
+// DMA 只锁本次请求覆盖的页组。位图去重，按组号递增加锁，允许多个缓冲区重叠。
+type DMA [groupCount / 64]uint64
+
+// MapDMA 只登记范围，所有缓冲区登记完并加锁后才能读写返回的字节。
+func (r *RAM) MapDMA(d *DMA, addr, length uint64) ([]byte, error) {
+	data, err := r.Range(addr, length)
+	if err == nil && length != 0 && r.parallel {
+		start := addr - r.Base
+		first, last := start/PageSize, (start+length-1)/PageSize
+		// 一组对齐的连续 groupCount 页必然覆盖所有锁，大缓冲区无需逐页扫描。
+		last = min(last, (first/groupCount+2)*groupCount-1)
+		for page := first; page <= last; page++ {
+			i := groupIndex(page)
+			d[i/64] |= 1 << (i % 64)
+		}
+	}
+	return data, err
+}
+
+func (d *DMA) each(r *RAM, fn func(*sync.Mutex)) {
+	if !r.parallel {
+		return
+	}
+	for i, mask := range d {
+		for ; mask != 0; mask &= mask - 1 {
+			fn(&r.shared.groups[64*i+bits.TrailingZeros64(mask)].mu)
 		}
 	}
 }
 
-func (r *RAM) UnlockDMA() {
-	if r.parallel() {
-		for i := range r.shared {
-			r.shared[i].mu.Unlock()
-		}
-	}
-}
+func (d *DMA) Lock(r *RAM)   { d.each(r, (*sync.Mutex).Lock) }
+func (d *DMA) Unlock(r *RAM) { d.each(r, (*sync.Mutex).Unlock) }
 
 // MarkWritten 由持锁或独占 RAM 的写入方调用，让保留和取指副本同时失效。
 func (r *RAM) MarkWritten(addr, length uint64) {
 	if length == 0 {
 		return
 	}
+	offset := addr - r.Base
 	if r.shared == nil {
-		r.writes++
+		r.reserved.invalidate(offset, length)
 		return
 	}
-	offset := addr - r.Base
 	for page := offset / PageSize; page <= (offset+length-1)/PageSize; page++ {
-		r.shared.invalidate(page)
+		r.shared.invalidate(page, offset, length)
 	}
 }

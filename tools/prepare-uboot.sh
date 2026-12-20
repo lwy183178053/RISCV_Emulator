@@ -44,4 +44,5 @@ c53d58aa9ab17f95fa1af159f0bf05fad5c5622ebc0f1084463435fa6e5752b6  firmware/fw_dy
 a1a4a1da90a289f590cf87afd8d52d694f0c617bb79d1a2b86c06a7815d882d1  firmware/u-boot.bin
 8b22f6e0f589ee1d667aa57c0dc661bf6e6e27b417b1d42dc4bb048d673189e5  images/$media
 EOF
-echo "准备完成。首次安装请运行 go run . vms/ubuntu images/$media"
+echo "准备完成。新机器可用 go run . -autoinstall vms/lab 自动安装。"
+echo "手动安装可用 go run . vms/manual images/$media"

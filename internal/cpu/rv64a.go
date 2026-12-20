@@ -26,17 +26,17 @@ var atomicOps = []operation{
 	{0xF800707F, 0xE000302F, amo(8, maxuOp)}, // AMOMAXU.D
 }
 
-// LR 记录物理地址、宽度和写入版本。SC 原子地核对这三项并尝试写回。
+// hart 记住最后一次 LR 的精确地址和宽度，RAM 负责监视所在的 64 字节区域。
 type reservation struct {
-	addr    uint64
-	size    int
-	version uint64
+	addr uint64
+	size int
 }
 
 func (s *step) atomicAddress(size int, perm byte) (uint64, error) {
 	addr := s.src1()
 	if addr%uint64(size) != 0 {
-		return 0, fault(accessCode(perm)-1, addr, "原子指令地址未对齐")
+		// 普通访存支持非对齐；原子操作不能拆分，按特权规范 1.11 报访问错误。
+		return 0, fault(accessCode(perm), addr, "原子指令地址未对齐")
 	}
 	pa, err := s.resolve(addr, size, perm)
 	if err != nil {
@@ -54,25 +54,21 @@ func lr(size int) handler {
 		if err != nil {
 			return err
 		}
-		v, _ := s.ram.Atomic(addr, size, func(_, version uint64) (uint64, bool) {
-			s.reservation = reservation{addr, size, version}
-			return 0, false
-		})
+		v := s.ram.LoadReserved(s.HartID, addr, size)
+		s.reservation = reservation{addr, size}
 		return s.putX(sext(v, size*8))
 	}
 }
 
 func sc(size int) handler {
 	return func(s *step) error {
+		last := s.reservation
+		s.reservation = reservation{} // 无论 SC 成功与否，都不能再次利用这次 LR。
 		addr, err := s.atomicAddress(size, writePerm)
 		if err != nil {
 			return err
 		}
-		_, ok := s.ram.Atomic(addr, size, func(_, version uint64) (uint64, bool) {
-			return s.src2(), s.reservation == (reservation{addr, size, version})
-		})
-		s.reservation = reservation{}
-		if !ok {
+		if last != (reservation{addr, size}) || !s.ram.StoreConditional(s.HartID, addr, size, s.src2()) {
 			return s.putX(1)
 		}
 		return s.putX(0)
@@ -86,7 +82,7 @@ func amo(size int, fn func(uint64, uint64) uint64) handler {
 			return err
 		}
 		b := sext(s.src2(), size*8)
-		old, _ := s.ram.Atomic(addr, size, func(v, _ uint64) (uint64, bool) {
+		old, _ := s.ram.Atomic(addr, size, func(v uint64) (uint64, bool) {
 			return fn(sext(v, size*8), b), true
 		})
 		return s.putX(sext(old, size*8))

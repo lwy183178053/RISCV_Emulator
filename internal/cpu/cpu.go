@@ -21,10 +21,13 @@ type CPU struct {
 	X    [32]uint64 // 整数寄存器 x0～x31，x0 始终读作 0
 	F    [32]uint64 // 浮点寄存器 f0～f31，保存单精度和双精度的原始位
 
+	pmp         [pmpCount]pmpRange
+	pmpN        int  // 按原顺序保留的有效保护区间数
 	scratch     step // 本 hart 复用的单步临时变量
-	tlb         [256]translation
+	tlb         [1024]translation
 	code        codePage
-	decoded     [1024]decoded
+	decoded     [4096]decoded
+	HardwareAD  bool        // 默认 Svade，由系统处理页表 A/D 位缺失
 	seip        bool        // PLIC 的 S 级外部中断线，与 mip.SEIP 软件位分开
 	reservation reservation // LR 建立，SC 消耗
 	codeCache   memory.CodeCache

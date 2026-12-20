@@ -1,5 +1,10 @@
 package cpu
 
+const (
+	addiMask = 0x707f
+	addiCode = 0x0013
+)
+
 // 常用指令直接写在表中，避免每次执行时再通过闭包选择运算。
 var integerOps = []operation{
 	{0x0000007F, 0x00000037, lui},   // LUI
@@ -17,7 +22,7 @@ var integerOps = []operation{
 	{0x0000707F, 0x00000003, func(s *step) error { return s.load(1, true) }},  // LB
 	{0x0000707F, 0x00001003, func(s *step) error { return s.load(2, true) }},  // LH
 	{0x0000707F, 0x00002003, func(s *step) error { return s.load(4, true) }},  // LW
-	{0x0000707F, 0x00003003, func(s *step) error { return s.load(8, true) }},  // LD
+	{0x0000707F, 0x00003003, load64},                                          // LD
 	{0x0000707F, 0x00004003, func(s *step) error { return s.load(1, false) }}, // LBU
 	{0x0000707F, 0x00005003, func(s *step) error { return s.load(2, false) }}, // LHU
 	{0x0000707F, 0x00006003, func(s *step) error { return s.load(4, false) }}, // LWU
@@ -25,9 +30,9 @@ var integerOps = []operation{
 	{0x0000707F, 0x00000023, func(s *step) error { return s.store(s.src1()+s.i.immS(), 1, s.src2()) }}, // SB
 	{0x0000707F, 0x00001023, func(s *step) error { return s.store(s.src1()+s.i.immS(), 2, s.src2()) }}, // SH
 	{0x0000707F, 0x00002023, func(s *step) error { return s.store(s.src1()+s.i.immS(), 4, s.src2()) }}, // SW
-	{0x0000707F, 0x00003023, func(s *step) error { return s.store(s.src1()+s.i.immS(), 8, s.src2()) }}, // SD
+	{0x0000707F, 0x00003023, store64}, // SD
 
-	{0x0000707F, 0x00000013, func(s *step) error { return s.putX(s.src1() + s.i.immI()) }},      // ADDI
+	{addiMask, addiCode, func(s *step) error { s.addi(s.i); return nil }},                       // ADDI
 	{0x0000707F, 0x00002013, func(s *step) error { return s.putX(slt(s.src1(), s.i.immI())) }},  // SLTI
 	{0x0000707F, 0x00003013, func(s *step) error { return s.putX(sltu(s.src1(), s.i.immI())) }}, // SLTIU
 	{0x0000707F, 0x00004013, func(s *step) error { return s.putX(s.src1() ^ s.i.immI()) }},      // XORI
@@ -84,6 +89,12 @@ func sllw(a, b uint64) uint64 { return word(a << (b & 31)) }
 func srlw(a, b uint64) uint64 { return word(uint64(uint32(a) >> (b & 31))) }
 func sraw(a, b uint64) uint64 { return uint64(int32(a) >> (b & 31)) }
 
+func (c *CPU) addi(i instruction) {
+	if rd := i.rd(); rd != 0 {
+		c.X[rd] = c.X[i.rs1()] + i.immI()
+	}
+}
+
 func lui(s *step) error   { return s.putX(s.i.immU()) }
 func auipc(s *step) error { return s.putX(s.PC + s.i.immU()) }
 
@@ -108,8 +119,7 @@ func jalr(s *step) error {
 }
 
 func (s *step) load(size int, signed bool) error {
-	addr := s.src1() + s.i.immI()
-	v, err := s.read(addr, size, readPerm)
+	v, err := s.loadReg(size)
 	if err != nil {
 		return err
 	}
@@ -117,6 +127,19 @@ func (s *step) load(size int, signed bool) error {
 		v = sext(v, size*8)
 	}
 	return s.putX(v)
+}
+
+// 整数和浮点加载共用 rs1 + 立即数的寻址方式。
+func (s *step) loadReg(size int) (uint64, error) {
+	addr := s.src1() + s.i.immI()
+	if p, tag := s.lookup(addr, readPerm); p.tag == tag && addr&pageMask+uint64(size) <= pageSize {
+		pa := p.page | addr&pageMask
+		if v, ok := s.ram.ReadDirect(pa, size); ok {
+			return v, nil
+		}
+		return s.ram.ReadMapped(pa, size), nil
+	}
+	return s.read(addr, size, readPerm)
 }
 
 // RAM 和 MMIO 都同步完成，取指会检查物理页版本，没有待提交的写缓冲。

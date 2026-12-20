@@ -38,8 +38,14 @@ func TestNet(t *testing.T) {
 	if len(tx) != 1 || !bytes.Equal(<-tx, frame) || rx.next != 0 {
 		t.Fatal("发送应去掉 VirtIO 包头，且不能提前消耗接收缓冲")
 	}
+	// 接收描述符比实际帧大，尾部未写入的 64 字节仍可 SC。
+	le.PutUint32(ram.Data[rx.desc+8:], 192)
+	ram.LoadReserved(0, payload+128, 4)
 	if err := n.Receive(ram, frame); err != nil {
 		t.Fatal(err)
+	}
+	if !ram.StoreConditional(0, payload+128, 4, 1) || le.Uint32(ram.Data[rx.used+8:]) != netHeader+uint32(len(frame)) {
+		t.Fatal("网卡只能报告并使实际写入的范围失效")
 	}
 	packet := ram.Data[payload : payload+netHeader+len(frame)]
 	if le.Uint16(packet[10:]) != 1 || !bytes.Equal(packet[netHeader:], frame) ||

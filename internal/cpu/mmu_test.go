@@ -30,6 +30,12 @@ func TestPMP(t *testing.T) {
 	}
 
 	c.writeCSR(pmpaddr0+1, 0x2000>>2)
+	c.writeCSR(pmpcfg0, 0x0900)
+	c.writeCSR(pmpaddr0, 0x1800>>2)
+	if c.allowed(0x1000, 4, readPerm, ModeS) || !c.allowed(0x1800, 4, readPerm, ModeS) {
+		t.Fatal("改写前一个地址后，下一条 TOR 区间的下界也应更新")
+	}
+	c.writeCSR(pmpaddr0, 0x1000>>2)
 	c.writeCSR(pmpcfg0, 0x8900) // TOR 锁住 [0x1000,0x2000)
 	c.writeCSR(pmpaddr0, 0)
 	c.writeCSR(pmpaddr0+1, 0)
@@ -37,6 +43,26 @@ func TestPMP(t *testing.T) {
 	if c.allowed(0x1000, 4, writePerm, ModeM) || !c.allowed(0x1000, 4, readPerm, ModeS) || c.allowed(0, 4, readPerm, ModeS) {
 		t.Fatal("锁定的 TOR 配置或边界被改变")
 	}
+}
+
+func TestCachedRAMBounds(t *testing.T) {
+	c, r := setup()
+	s := &c.scratch
+	c.Priv = ModeS
+	// RAM 不足一页，缓存了地址转换后仍要拒绝超出 RAM 的读写。
+	end := r.Base + uint64(len(r.Data))
+	if err := s.store(end-4, 4, 7); err != nil {
+		t.Fatal(err)
+	}
+	if v, err := s.read(end-4, 4, readPerm); err != nil || v != 7 {
+		t.Fatalf("末尾读取错误 %d %v", v, err)
+	}
+	requireFault(t, s.store(end, 4, 0), 7, end)
+	_, err := s.read(end, 4, readPerm)
+	requireFault(t, err, 5, end)
+	s.X[1], s.i = end, 1<<15 // rs1=x1，偏移为零
+	requireFault(t, s.load(4, true), 5, end)
+	requireFault(t, load64(s), 5, end)
 }
 
 // 物理页 0/1/2 放三级页表，虚拟页 0 和 1 指向不连续的物理页 3 和 5。
@@ -54,8 +80,40 @@ func paged(t *testing.T) (*step, *memory.RAM) {
 	return &c.scratch, r
 }
 
+func TestSvade(t *testing.T) {
+	s, r := paged(t)
+	addr, pte := uint64(0x48), r.Base+0x2000
+	leaf, _ := r.Read(pte, 8)
+	s.PC = addr
+	_, err := s.Step()
+	requireFault(t, err, 12, addr)
+	_, err = s.read(addr, 4, readPerm)
+	requireFault(t, err, 13, addr)
+	requireFault(t, s.store(addr, 4, 1), 15, addr)
+	if v, _ := r.Read(pte, 8); v != leaf {
+		t.Fatal("Svade 缺页时不能修改页表项")
+	}
+
+	// 内核只补 A 后，读命中 TLB 也不能让后面的写绕过 D 检查。
+	r.Write(pte, 8, leaf|pteA)
+	sfenceVMA(s)
+	if _, err := s.read(addr, 4, readPerm); err != nil {
+		t.Fatal(err)
+	}
+	requireFault(t, s.store(addr, 4, 1), 15, addr)
+	if v, _ := r.Read(r.Base+0x3000+addr, 4); v != 0 {
+		t.Fatal("D 缺页时写入了数据")
+	}
+	r.Write(pte, 8, leaf|pteA|pteD)
+	sfenceVMA(s)
+	if err := s.store(addr, 4, 1); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestSv39(t *testing.T) {
 	s, r := paged(t)
+	s.HardwareAD = true
 	const addr = 0xffc
 	const value = 0x1122334455667788
 	if err := s.store(addr, 8, value); err != nil {
@@ -96,8 +154,14 @@ func TestSv39(t *testing.T) {
 
 func TestSv39PrivilegeAndSwitch(t *testing.T) {
 	s, r := paged(t)
-	r.Write(r.Base+0x2000, 8, (r.Base>>2)|0xc19) // 用户态只执行页
+	r.Write(r.Base+0x2000, 8, (r.Base>>2)|0xc19|pteA) // 用户态只执行页
 	s.Priv = ModeU
+	// 在虚拟地址 0 缓存取指页，切回 S 模式后必须重新检查同一页的执行权限。
+	r.Write(r.Base+0x3000, 4, 0x00010001) // 两条 C.NOP
+	s.PC = 0
+	if _, err := s.Step(); err != nil || s.PC != 2 {
+		t.Fatalf("用户页取指失败，PC=%#x err=%v", s.PC, err)
+	}
 	_, err := s.read(0, 1, readPerm)
 	requireFault(t, err, 13, 0)
 	s.CSR[mstatus] |= mxr
@@ -105,6 +169,8 @@ func TestSv39PrivilegeAndSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.Priv = ModeS
+	_, err = s.Step()
+	requireFault(t, err, 12, 2)
 	_, err = s.read(0, 1, readPerm)
 	requireFault(t, err, 13, 0)
 	s.CSR[mstatus] |= sum
@@ -126,7 +192,7 @@ func TestSv39PrivilegeAndSwitch(t *testing.T) {
 	}
 
 	// 第二张根页表用 1 GiB 叶子映射同一虚拟地址。
-	r.Write(r.Base+0x4000, 8, r.Base>>2|0x0f)
+	r.Write(r.Base+0x4000, 8, r.Base>>2|0x0f|pteA)
 	s.writeCSR(satp, 8<<60|(r.Base+0x4000)>>12)
 	if pa, err := s.resolve(0, 1, readPerm); err != nil || pa != r.Base {
 		t.Fatal("切换 satp 后沿用了旧映射")
@@ -141,12 +207,12 @@ func TestSv39PrivilegeAndSwitch(t *testing.T) {
 func TestSv39Superpages(t *testing.T) {
 	s, r := paged(t)
 	for _, offset := range []uint64{0x1000, 0} {
-		r.Write(r.Base+offset, 8, r.Base>>2|0x0f)
+		r.Write(r.Base+offset, 8, r.Base>>2|0x0f|pteA)
 		sfenceVMA(s)
 		if pa, err := s.resolve(0x12345, 1, readPerm); err != nil || pa != r.Base+0x12345 {
 			t.Fatalf("大页 %#x %v", pa, err)
 		}
-		r.Write(r.Base+offset, 8, r.Base>>2|0x40f)
+		r.Write(r.Base+offset, 8, r.Base>>2|0x40f|pteA)
 		sfenceVMA(s)
 		_, err := s.resolve(0x12345, 1, readPerm)
 		requireFault(t, err, 13, 0x12345)

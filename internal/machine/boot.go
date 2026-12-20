@@ -28,6 +28,7 @@ func (m *Machine) Boot(firmware, uboot []byte) error {
 	for id := range m.Harts {
 		h := &m.Harts[id]
 		h.Reset(base, &h.port)
+		h.HardwareAD = m.HardwareAD
 		h.waiting = false
 		h.X[10] = h.HartID             // a0
 		h.X[11] = base + uint64(dtbAt) // a1

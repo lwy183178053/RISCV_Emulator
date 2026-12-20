@@ -40,11 +40,11 @@ func (n *Net) SetLink(tx chan<- []byte) {
 	}
 }
 
-func (n *Net) transmit(chain []buffer) (uint32, error) {
+func (n *Net) transmit(chain []buffer) error {
 	packet := make([]byte, 0, netHeader+MaxFrame)
 	for _, b := range chain {
 		if b.write || len(b.data) > cap(packet)-len(packet) {
-			return 0, fmt.Errorf("无效的网卡发送描述符")
+			return fmt.Errorf("无效的网卡发送描述符")
 		}
 		packet = append(packet, b.data...)
 	}
@@ -55,7 +55,7 @@ func (n *Net) transmit(chain []buffer) (uint32, error) {
 		default:
 		}
 	}
-	return 0, nil
+	return nil
 }
 
 // Receive 把一个完整以太网帧写入驱动预先提供的缓冲区。
@@ -63,20 +63,20 @@ func (n *Net) Receive(ram *memory.RAM, frame []byte) error {
 	if n.tx == nil || n.regs.status&driverOK == 0 || !n.regs.queues[0].ready || len(frame) < MinFrame || len(frame) > MaxFrame {
 		return nil
 	}
-	return n.consume(ram, 0, 1, func(chain []buffer) (uint32, error) {
+	return n.consume(ram, 0, 1, func(chain []buffer) error {
 		packet := make([]byte, netHeader+len(frame))
 		packet[10] = 1 // num_buffers = 1，整个包使用一条描述符链
 		copy(packet[netHeader:], frame)
-		written := 0
-		for _, b := range chain {
+		for i, b := range chain {
 			if !b.write {
-				return 0, fmt.Errorf("网卡接收缓冲区不可写")
+				return fmt.Errorf("网卡接收缓冲区不可写")
 			}
-			written += copy(b.data, packet[written:])
-			if written == len(packet) {
-				return uint32(written), nil
+			chain[i].written = copy(b.data, packet)
+			packet = packet[chain[i].written:]
+			if len(packet) == 0 {
+				return nil
 			}
 		}
-		return 0, fmt.Errorf("网卡接收缓冲区过小")
+		return fmt.Errorf("网卡接收缓冲区过小")
 	})
 }

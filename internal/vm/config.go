@@ -21,6 +21,7 @@ type config struct {
 	Model          string   `json:"model"`
 	Cores          int      `json:"cores"`
 	ThreadsPerCore int      `json:"threads_per_core"`
+	Svade          bool     `json:"svade"`
 	MemoryMiB      int      `json:"memory_mib"`
 	OpenSBI        string   `json:"opensbi"`
 	UBoot          string   `json:"uboot"`
@@ -37,7 +38,7 @@ type disk struct {
 func loadConfig(dir *os.Root) (config, error) {
 	cfg := config{
 		Model: machine.DefaultModel, Cores: 1, ThreadsPerCore: 1, MemoryMiB: 4096,
-		OpenSBI: defaultSBI, UBoot: defaultUBoot,
+		OpenSBI: defaultSBI, UBoot: defaultUBoot, Svade: true,
 	}
 	data, err := readSmall(dir, "config.json")
 	if os.IsNotExist(err) {

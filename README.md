@@ -2,15 +2,17 @@
 
 用 Go 实现的 RV64GC 计算机，支持多核、每核多线程、Sv39、串口、VirtIO 磁盘和有线网卡。启动顺序为 OpenSBI → U-Boot → GRUB → Linux → Ubuntu Server。Go 生成设备树，GRUB 从盘上加载内核和 initrd。
 
+默认启用 Svade，单 hart 和多 hart 均使用 64 字节的 LR/SC 保留区域。规范原文、逐项实现和测试边界见 [RVA20 对照表](doc/RVA20.md)。
+
 ## 启动一台虚拟机
 
-在项目根目录运行，**第一个参数是虚拟机目录**。省略时默认打开 `vms/ubuntu`。
+在项目根目录运行，**第一个位置参数是虚拟机目录**。省略时默认打开 `vms/ubuntu`。
 
 ```powershell
 go run . vms/ubuntu
 ```
 
-使用安装时创建的账户登录。用 `sudo poweroff` 关机，`sudo reboot` 重启。关机后可以移动整个目录。每台机器的[配置、固件和硬盘](doc/Ubuntu启动.md#虚拟机目录与配置)都在一起。
+手动安装用自己创建的账户登录。用 `-autoinstall` 新装的机器可在串口登录 `admin` 或 `root`，初始密码均为 `123456`。输入密码时不回显。用 `sudo poweroff` 关机，`sudo reboot` 重启。关机后可以移动整个目录。每台机器的[配置、固件和硬盘](doc/Ubuntu启动.md#虚拟机目录与配置)都在一起。
 
 ```text
 vms/ubuntu/
@@ -24,21 +26,36 @@ vms/ubuntu/
 
 ## 首次安装
 
-**第二个参数是安装镜像**，只在安装时提供。Git 不包含固件、磁盘和虚拟机。首次使用可在 Windows 项目根目录通过 WSL 准备材料。
+Git 不包含固件、磁盘和虚拟机。缺少安装材料时，在 Windows 项目根目录通过 WSL 准备一次。
 
 ```powershell
 wsl.exe -d Ubuntu-22.04 --exec bash tools/prepare-uboot.sh
-go run . vms/ubuntu images/jammy-live-server-riscv64.raw
 ```
 
-程序会自动生成配置、复制固件并新建 16 GiB 系统盘。已有同名系统盘时拒绝安装。进入 GRUB 按 Enter，使用官方安装程序选择 **16 GiB 的新盘**，推荐直接分区和 ext4。解释执行较慢，请参阅[安装、配置与升级](doc/Ubuntu启动.md)。
+**自动安装**时把 `-autoinstall` 放在目录前，选择一台新机器。
+
+```powershell
+go run . -autoinstall vms/lab
+```
+
+程序自动接入 `images/jammy-live-server-riscv64.raw`，新建 16 GiB 系统盘，由 Ubuntu 官方安装器离线安装最小系统。无需按键，完成后自动移除安装介质并重启。解释执行可能需要数小时。以后启动只需 `go run . vms/lab`。
+
+**自动安装默认启用 SSH，固定密码仅用于可信实验网络。** 另一台联网的虚拟机可用 `ssh admin@目标虚拟机IP` 登录，管理员操作用 `sudo`。对外开放前请修改两个账号的密码，详见[登录与 SSH](doc/Ubuntu启动.md#登录与-ssh)。
+
+**手动安装**时省略开关，在目录后传入镜像。进入 GRUB 按 Enter，自行选择分区和账户。
+
+```powershell
+go run . vms/manual images/jammy-live-server-riscv64.raw
+```
+
+两种安装方式都会生成缺失的配置和固件副本，并拒绝覆盖已有系统盘。详见[自动安装和手动安装](doc/Ubuntu启动.md#安装-ubuntu)。
 
 ## 同时运行多台机器
 
-在另一个终端安装第二台，安装后只传目录即可。两台可同时读取同一份安装镜像，每块可写硬盘同一时间只交给一个实例。
+不同目录可以在不同终端同时启动。两台可同时读取同一份安装镜像，每块可写硬盘同一时间只交给一个实例。
 
 ```powershell
-go run . vms/lab images/jammy-live-server-riscv64.raw
+go run . vms/ubuntu
 go run . vms/lab
 ```
 
@@ -56,8 +73,8 @@ go run -C router .
 
 ## 阅读与验证
 
-[开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [磁盘引导与总线](doc/Ubuntu启动.md) · [启动与计算耗时实测](doc/Ubuntu启动.md#整数指令执行优化)
+[开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [磁盘引导与总线](doc/Ubuntu启动.md) · [解释器优化进度](doc/Ubuntu启动.md#解释器优化进度) · [缓存和指令融合实测](doc/Ubuntu启动.md#缓存和指令融合实测)
 
-`go test ./...`、`go vet ./...` 和 `go test -C router ./...` 无需镜像。`go test -tags integration -count=1 -v ./internal/vm` 使用真实固件和安装盘，在临时目录中验证能否进入 GRUB 菜单。
+日常修改用 `go test ./...`、`go vet ./...` 和 `go test -C router ./...`，无需镜像。改到固件或引导时，可用 `go test -tags integration -count=1 -v ./internal/vm` 读取真实安装盘，到 GRUB 菜单后关机。需要验证 Linux 时直接启动已有系统盘。只有检查安装流程时才在独立的新目录运行 `-autoinstall`。
 
 在支持 Go 竞态检测的环境中，可用 `go test -race ./...` 检查共享内存和多 hart 调度。四个 hart 同时更新一个计数器的例子见[并行测试](internal/machine/run_test.go)。

@@ -1,6 +1,7 @@
 package machine
 
 import (
+	"bytes"
 	"encoding/binary"
 	"testing"
 
@@ -31,6 +32,21 @@ func TestUART(t *testing.T) {
 	}
 	if v, err := m.Read(u.Base, 1); err != nil || v != 'B' || u.interrupt() {
 		t.Fatal("串口接收失败", err)
+	}
+}
+
+func TestCachedUART(t *testing.T) {
+	m := New(4096, 1, 1)
+	m.Harts[0].X[1] = m.UART.Base
+	m.UART.RX = []byte("AB")
+	// 重复两次 LBU、SB。第二次命中 TLB 仍须经过串口，不能按普通内存访问。
+	for i := range 2 {
+		addr := m.RAM.Base + uint64(i)*8
+		m.Write(addr, 4, 0x0000c103)   // lbu x2, 0(x1)
+		m.Write(addr+4, 4, 0x00208023) // sb x2, 0(x1)
+	}
+	if _, err := m.Run(4); err != nil || string(m.UART.TX) != "AB" {
+		t.Fatalf("串口回显 %q，错误 %v", m.UART.TX, err)
 	}
 }
 
@@ -76,6 +92,47 @@ func TestTimerDuringQuantum(t *testing.T) {
 	c.CSR[0x300], c.CSR[0x304], c.CSR[0x305] = 8, 1<<7, c.PC+32
 	if _, err := m.Run(3); err != nil || c.X[3] != 41 || c.CSR[0x341] != m.RAM.Base+8 || c.CSR[0x342] != 1<<63|7 {
 		t.Fatal("同一轮内应逐步更新 time，并在比较值到达时中断", err)
+	}
+}
+
+func TestTimerDuringStackStores(t *testing.T) {
+	m := New(8192, 1, 1)
+	c := &m.Harts[0]
+	base := c.PC
+	c.X[2], c.X[3], c.X[4] = base+4096, 33, 44
+	// 四条 C.SDSP 依次保存 x1～x4。第一条填充 TLB，定时器在第三条后到期。
+	m.Write(base, 8, 0xec12e80ee40ae006)
+	c.CSR[0x300], c.CSR[0x304], c.CSR[0x305] = 8, 1<<7, base+32
+	m.CLINT.MTimeCmp[0] = 3
+	if _, err := m.Run(4); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := m.Read(c.X[2]+16, 8)
+	fourth, _ := m.Read(c.X[2]+24, 8)
+	if third != 33 || fourth != 0 || c.CSR[0x341] != base+6 || c.CSR[0xb02] != 3 || c.CSR[0xb00] != 4 {
+		t.Fatal("连续压栈必须在定时器中断前停下，按实际完成条数计数")
+	}
+}
+
+// 已挂起时打开中断，或已打开中断时写 MSIP，都要在下一条指令前进入陷阱。
+func TestSoftwareInterruptDuringQuantum(t *testing.T) {
+	const enable, send = 0x30046073, 0x0020a023 // csrsi mstatus, 8 和 sw x2, 0(x1)
+	for _, code := range []uint64{enable, send} {
+		m := New(4096, 1, 1)
+		c := &m.Harts[0]
+		base := c.PC
+		c.CSR[0x304], c.CSR[0x305] = 8, base+32
+		if code == enable {
+			m.CLINT.MSIP[0] = true
+		} else {
+			c.CSR[0x300] |= 8
+			c.X[1], c.X[2] = m.CLINT.Base, 1
+		}
+		m.Write(base, 4, code)
+		m.Write(base+4, 4, 0x00118193) // addi x3, x3, 1
+		if _, err := m.Run(2); err != nil || c.X[3] != 0 || c.CSR[0x341] != base+4 || c.CSR[0x342] != 1<<63|3 {
+			t.Fatalf("执行 %#x 后未立即响应软件中断，PC=%#x %v", code, c.PC, err)
+		}
 	}
 }
 
@@ -129,6 +186,38 @@ func TestSharedReservation(t *testing.T) {
 	v, _ := m.Read(m.RAM.Base+32, 4)
 	if (v != 1 && v != 2) || m.Harts[v-1].X[3] != 0 || m.Harts[2-v].X[3] != 1 {
 		t.Fatal("另一 hart 的写入应使 LR 保留失效")
+	}
+}
+
+func TestReservationRange(t *testing.T) {
+	for _, n := range []int{1, 2} {
+		m := New(8192, n, 1)
+		defer m.Close()
+		base := m.RAM.Base
+		m.Write(base, 4, 0x1000a1af)   // lr.w x3, (x1)
+		m.Write(base+4, 4, 0x1820a1af) // sc.w x3, x2, (x1)
+		h := &m.Harts[0]
+		h.X[1] = base + 0x1000
+		check := func(offset uint64, size int, want uint64) {
+			t.Helper()
+			h.PC = base
+			if _, err := h.Step(); err != nil {
+				t.Fatal(err)
+			}
+			// 另一 hart 或设备即使写回相同值，也必须使重叠的保留失效。
+			if err := m.Write(h.X[1]+offset, size, 0); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.Step(); err != nil || h.X[3] != want {
+				t.Fatalf("%d hart，偏移 %#x，SC=%d，期望 %d，%v", n, offset, h.X[3], want, err)
+			}
+		}
+		for range 100 {
+			check(0x100, 4, 0)
+		}
+		check(64, 8, 0)
+		check(63, 2, 1)
+		check(0, 4, 1)
 	}
 }
 
@@ -229,6 +318,18 @@ func TestBootLayout(t *testing.T) {
 	}
 	if v, _ := m.Read(entry, 2); v != 0x1234 {
 		t.Fatal("U-Boot 入口代码错误")
+	}
+	if !bytes.Contains(blob, []byte("\x00svade\x00")) {
+		t.Fatal("默认设备树缺少 Svade")
+	}
+	m.HardwareAD = true
+	if err := m.Boot([]byte{0x13}, []byte{0x34}); err != nil || bytes.Contains(m.DeviceTree(), []byte("svade")) {
+		t.Fatal("硬件更新 A/D 时不能声明 Svade", err)
+	}
+	for id := range m.Harts {
+		if !m.Harts[id].HardwareAD {
+			t.Fatal("所有 hart 必须采用同一种 A/D 策略")
+		}
 	}
 	if m.Boot([]byte{1}, nil) == nil {
 		t.Fatal("不能缺少引导程序")

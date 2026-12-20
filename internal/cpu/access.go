@@ -49,6 +49,10 @@ func (s *step) store(addr uint64, size int, v uint64) error {
 		}
 		return nil
 	}
+	if p, tag := s.lookup(addr, writePerm); p.tag == tag {
+		s.ram.WriteMapped(p.page|addr&pageMask, size, v)
+		return nil
+	}
 	pa, err := s.resolve(addr, size, writePerm)
 	if err != nil {
 		return err

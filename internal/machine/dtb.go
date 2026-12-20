@@ -3,6 +3,7 @@ package machine
 import (
 	"crypto/rand"
 	"fmt"
+	"strings"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/fdt"
 )
@@ -45,6 +46,11 @@ func (m *Machine) DeviceTree() []byte {
 	t.Cells("timebase-frequency", Timebase)
 	// 每个 hart 占用一对编号，分别供 cpu-map 和中断控制器引用。
 	cpuRef := func(id int) uint32 { return uint32(4 + 2*id) }
+	ext := "zicsr_zifencei_zicntr"
+	if !m.HardwareAD {
+		ext += "_svade"
+	}
+	isaList := "i\x00m\x00a\x00f\x00d\x00c\x00" + strings.ReplaceAll(ext, "_", "\x00")
 	var clintIRQs, plicIRQs []uint32
 	for id := range m.Harts {
 		intc := cpuRef(id) + 1
@@ -54,9 +60,9 @@ func (m *Machine) DeviceTree() []byte {
 		t.Cells("phandle", cpuRef(id))
 		t.String("device_type", "cpu")
 		t.String("compatible", "riscv")
-		t.String("riscv,isa", "rv64imafdc_zicsr_zifencei_zicntr")
+		t.String("riscv,isa", "rv64imafdc_"+ext)
 		t.String("riscv,isa-base", "rv64i")
-		t.String("riscv,isa-extensions", "i\x00m\x00a\x00f\x00d\x00c\x00zicsr\x00zifencei\x00zicntr")
+		t.String("riscv,isa-extensions", isaList)
 		t.String("mmu-type", "riscv,sv39")
 		t.Cells("reg", uint32(id))
 		t.String("status", "okay")

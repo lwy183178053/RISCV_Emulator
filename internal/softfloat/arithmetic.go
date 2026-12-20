@@ -2,7 +2,7 @@ package softfloat
 
 import (
 	"math"
-	"math/big"
+	"math/bits"
 )
 
 func (f Format) zero(a uint64) bool      { return a&^f.Sign == 0 }
@@ -24,7 +24,6 @@ func (f Format) number(a uint64) float64 {
 	}
 	return math.Float64frombits(a)
 }
-func (f Format) rat(a uint64) *big.Rat { return new(big.Rat).SetFloat64(f.number(a)) }
 
 // 异号相消只在向负无穷舍入时产生负零。
 func (f Format) zeroSign(a, b uint64, mode Mode) uint64 {
@@ -35,6 +34,47 @@ func (f Format) zeroSign(a, b uint64, mode Mode) uint64 {
 		return f.Sign
 	}
 	return 0
+}
+
+// 先对齐指数，再做一次带进位的加法或带借位的减法。只在 pack 中舍入。
+func (f *Format) sum(x, y finite, mode Mode) (uint64, uint64) {
+	if x.hi == 0 && y.hi == 0 {
+		return f.zeroSign(x.sign, y.sign, mode), 0
+	}
+	if x.hi == 0 {
+		return f.pack(y, mode)
+	}
+	if y.hi == 0 {
+		return f.pack(x, mode)
+	}
+	// 让绝对值较大的数在前。异号相减时，结果沿用它的符号。
+	if x.exp < y.exp || x.exp == y.exp && (x.hi < y.hi || x.hi == y.hi && x.lo < y.lo) {
+		x, y = y, x
+	}
+	y = y.shiftRight(x.exp - y.exp)
+	var carry uint64
+	if x.sign == y.sign {
+		x.lo, carry = bits.Add64(x.lo, y.lo, 0)
+		x.hi, carry = bits.Add64(x.hi, y.hi, carry)
+		if carry != 0 {
+			x = x.shiftRight(1)
+			x.hi |= 1 << 63
+		}
+	} else {
+		x.lo, carry = bits.Sub64(x.lo, y.lo, 0)
+		x.hi, _ = bits.Sub64(x.hi, y.hi, carry)
+		if x.hi|x.lo == 0 {
+			return f.zeroSign(x.sign, y.sign, mode), 0
+		}
+		x = x.normalize()
+	}
+	return f.pack(x, mode)
+}
+
+// 两个输入都来自 unpack，尾数各自只占高 64 位。
+func product(x, y finite) finite {
+	hi, lo := bits.Mul64(x.hi, y.hi)
+	return finite{x.sign ^ y.sign, hi, lo, x.exp + y.exp + 1}.normalize()
 }
 
 func (f Format) Add(a, b uint64, mode Mode) (uint64, uint64) {
@@ -50,8 +90,9 @@ func (f Format) Add(a, b uint64, mode Mode) (uint64, uint64) {
 	if f.isInf(b) {
 		return b, 0
 	}
-	return f.round(new(big.Rat).Add(f.rat(a), f.rat(b)), f.zeroSign(a, b, mode), mode)
+	return f.sum(f.unpack(a), f.unpack(b), mode)
 }
+
 func (f Format) Sub(a, b uint64, mode Mode) (uint64, uint64) { return f.Add(a, b^f.Sign, mode) }
 
 func (f Format) Mul(a, b uint64, mode Mode) (uint64, uint64) {
@@ -65,7 +106,7 @@ func (f Format) Mul(a, b uint64, mode Mode) (uint64, uint64) {
 		}
 		return sign | f.inf, 0
 	}
-	return f.round(new(big.Rat).Mul(f.rat(a), f.rat(b)), sign, mode)
+	return f.pack(product(f.unpack(a), f.unpack(b)), mode)
 }
 func (f Format) Div(a, b uint64, mode Mode) (uint64, uint64) {
 	if f.isNaN(a) || f.isNaN(b) {
@@ -84,7 +125,16 @@ func (f Format) Div(a, b uint64, mode Mode) (uint64, uint64) {
 	if f.zero(b) {
 		return sign | f.inf, DZ
 	}
-	return f.round(new(big.Rat).Quo(f.rat(a), f.rat(b)), sign, mode)
+	if f.zero(a) {
+		return sign, 0
+	}
+	x, y := f.unpack(a), f.unpack(b)
+	// 将两个尾数的商放在 64 位内，非零余数并入粘滞位。
+	q, r := bits.Div64(x.hi>>1, x.hi<<63, y.hi)
+	if r != 0 {
+		q |= 1
+	}
+	return f.pack(finite{sign: sign, hi: q, exp: x.exp - y.exp}.normalize(), mode)
 }
 
 // FMA 先算精确的 a*b+c，中间乘积不舍入。
@@ -102,8 +152,37 @@ func (f Format) FMA(a, b, c uint64, mode Mode) (uint64, uint64) {
 	if f.isInf(c) {
 		return c, 0
 	}
-	v := new(big.Rat).Mul(f.rat(a), f.rat(b))
-	return f.round(v.Add(v, f.rat(c)), f.zeroSign(sign, c, mode), mode)
+	return f.sum(product(f.unpack(a), f.unpack(b)), f.unpack(c), mode)
+}
+
+func (f Format) Sqrt(a uint64, mode Mode) (uint64, uint64) {
+	if f.isNaN(a) {
+		return f.NaN, f.nanFlags(a)
+	}
+	if f.zero(a) || a == f.inf {
+		return a, 0
+	}
+	if a&f.Sign != 0 {
+		return f.NaN, NV
+	}
+	x := f.unpack(a)
+	// 将指数调整为偶数，对 128 位被开方数做整数牛顿迭代。
+	hi, lo := x.hi>>1, x.hi<<63
+	if x.exp&1 != 0 {
+		hi, lo = x.hi, 0
+	}
+	root := ^uint64(0)
+	for {
+		q, r := bits.Div64(hi, lo, root)
+		if q >= root {
+			if q != root || r != 0 {
+				root |= 1
+			}
+			break
+		}
+		root -= (root - q + 1) / 2 // 向下取 (root+q)/2，避免相加溢出。
+	}
+	return f.pack(finite{hi: root, exp: x.exp >> 1}, mode)
 }
 
 func (f Format) Class(a uint64) uint64 {

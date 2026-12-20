@@ -47,4 +47,13 @@ func TestSpecialValues(t *testing.T) {
 	check("融合乘加", Single.NaN, NV)(Single.FMA(0, Single.inf, Single.NaN, RNE))
 	// (1 + 2^-52)*(1 - 2^-52) - 1 = -2^-104，中间舍入会得到零。
 	check("只舍入一次", math.Float64bits(-0x1p-104), 0)(Double.FMA(0x3ff0000000000001, 0x3feffffffffffffe, math.Float64bits(-1), RNE))
+	// 两数指数相差超过 128，最小次正规数仍能影响定向舍入。
+	const one = 0x3ff0000000000000
+	check("向上舍入", one+1, NX)(Double.Add(one, 1, RUP))
+	check("向下舍入", one-1, NX)(Double.Sub(one, 1, RDN))
+	check("最大有限数开根", 0x5ff0000000000000, NX)(Double.Sqrt(Double.inf-1, RUP))
+	check("无符号上限", 0x43f0000000000000, NX)(Double.FromInt(^uint64(0), 64, true, RNE))
+	check("有符号下限", 1<<63, 0)(Double.ToInt(0xc3e0000000000000, 64, false, RNE))
+	check("负小数舍入到零", 0, NX)(Double.ToInt(math.Float64bits(-0.25), 64, true, RTZ))
+	check("负小数舍入后越界", 0, NV)(Double.ToInt(math.Float64bits(-0.25), 64, true, RDN))
 }

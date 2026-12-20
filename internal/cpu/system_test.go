@@ -2,6 +2,35 @@ package cpu
 
 import "testing"
 
+func TestSupervisorTrapValues(t *testing.T) {
+	s, r := paged(t)
+	r.Write(r.Base+0x2000, 8, r.Base>>2|0xc0f|pteA|pteD)
+	r.Write(r.Base+0x3000, 4, 0x00128293) // 虚拟地址 0 处执行 addi x5,x5,1
+	s.writeCSR(medeleg, ^uint64(0))
+	s.writeCSR(stvec, 0)
+	s.X[1] = 0x1012
+	for i, tc := range []struct{ pc, ins, cause, val uint64 }{
+		{4, 0x12344002, 2, 0x4002},     // 保留的 C.LWSP，忽略下一条指令
+		{4, 0xfeedffff, 2, 0xfeedffff}, // 长编码报告前 32 位
+		{4, 0x1000a1af, 5, 0x1012},     // LR.W 未对齐
+		{4, 0x1820a1af, 7, 0x1012},     // SC.W 未对齐
+		{4, 0x0020a1af, 7, 0x1012},     // AMOADD.W 未对齐
+		{4, 0x0000a183, 13, 0x1012},    // LW 缺页
+		{4, 0x0020a023, 15, 0x1012},    // SW 缺页
+		{0xffe, 0x13, 12, 0x1000},      // 32 位指令的后半字缺页
+	} {
+		s.PC = tc.pc
+		r.Write(r.Base+0x3000+tc.pc, 4, tc.ins)
+		if _, err := s.Step(); err != nil || s.PC != 0 || s.Priv != ModeS ||
+			s.CSR[sepc] != tc.pc || s.CSR[scause] != tc.cause || s.CSR[stval] != tc.val {
+			t.Fatalf("指令 %#x，异常入口 %#x，scause=%d stval=%#x %v", tc.ins, s.PC, s.CSR[scause], s.CSR[stval], err)
+		}
+		if _, err := s.Step(); err != nil || s.X[5] != uint64(i+1) {
+			t.Fatal("未执行零地址的异常处理程序", err)
+		}
+	}
+}
+
 func TestTrapReturn(t *testing.T) {
 	c, r := setup()
 	c.CSR[mstatus] |= mIE | sIE
@@ -103,6 +132,27 @@ func TestCounterWrites(t *testing.T) {
 	runWord(t, c, r, 0x73)
 	if c.CSR[mcycle] != 42 || c.CSR[minstret] != 44 {
 		t.Fatal("周期计数已暂停，陷阱入口仍应遵守 mcountinhibit")
+	}
+}
+
+func TestUserCountersAndFences(t *testing.T) {
+	c, r := setup()
+	c.Priv = ModeU
+	for _, addr := range []uint32{cycle, timeCSR, instret} {
+		bit := uint64(1) << (addr - cycle)
+		for _, mask := range []uint64{0, 1, 2, 3} {
+			c.writeCSR(mcounteren, (mask&1)*bit)
+			c.writeCSR(scounteren, (mask>>1)*bit)
+			if _, ok := c.readCSR(addr); ok != (mask == 3) {
+				t.Fatalf("U 模式访问计数器 %#x 权限错误", addr)
+			}
+		}
+	}
+	runWord(t, c, r, 0x8330000f) // FENCE.TSO
+	c.Priv = ModeS
+	runWord(t, c, r, 0x0000100f) // FENCE.I
+	if status, _ := c.readCSR(sstatus); status>>32&3 != 2 {
+		t.Fatal("UXLEN 应固定为 64")
 	}
 }
 

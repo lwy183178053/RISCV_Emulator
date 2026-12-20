@@ -22,6 +22,7 @@ const (
 	mie           = 0x304
 	mtvec         = 0x305
 	mcounteren    = 0x306
+	menvcfg       = 0x30a
 	mcountinhibit = 0x320
 	mscratch      = 0x340
 	mepc          = 0x341
@@ -38,6 +39,8 @@ const (
 	mimpid        = 0xf13
 	mhartid       = 0xf14
 )
+
+const inhibitCounters = 1 | 4 // mcountinhibit 的 CY 和 IR 位
 
 const (
 	sIE   = 1 << 1
@@ -148,7 +151,7 @@ func (c *CPU) readCSR(addr uint32) (uint64, bool) {
 		return 2<<62 | 0x14112d, true
 	case mhartid:
 		return c.HartID, true
-	case mvendorid, marchid, mimpid:
+	case mvendorid, marchid, mimpid, menvcfg:
 		return 0, true
 	case satp:
 		return c.CSR[satp], c.Priv != ModeS || c.CSR[mstatus]&tvm == 0
@@ -178,7 +181,7 @@ func (c *CPU) writeCSR(addr uint32, v uint64) {
 		return
 	}
 	switch addr {
-	case misa:
+	case misa, menvcfg: // 固定配置，固件不能通过 ADUE 切换 A/D 策略。
 		return
 	case satp:
 		// 不支持的 MODE 忽略整次写入。切换地址空间时简单地清空 TLB。
@@ -230,7 +233,7 @@ func (c *CPU) writeCSR(addr uint32, v uint64) {
 	case scounteren, mcounteren:
 		v &= 7
 	case mcountinhibit:
-		v &= 5
+		v &= inhibitCounters
 	}
 	c.CSR[addr] = v
 }

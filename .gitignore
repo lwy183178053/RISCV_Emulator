@@ -1,5 +1,6 @@
 # Local virtual machines, firmware and disk images
 /vms/
+.cidata-*.iso
 /firmware/*.bin
 /firmware/*.elf
 /firmware/*.tar.xz
@@ -13,6 +14,9 @@
 
 # Local RISC-V reference builds
 /build/
+
+# Local test VMs, benchmarks and profiles
+/codex/
 
 # Local IDE settings
 /.idea/
