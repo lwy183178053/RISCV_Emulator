@@ -30,3 +30,23 @@ func TestRAM(t *testing.T) {
 		}
 	}
 }
+
+func TestSharedCode(t *testing.T) {
+	r := New(0, 257*PageSize, true)
+	var cache CodeCache
+	var page CodePage
+	r.RunAlone(func() { page, _ = r.Code(0, &cache) })
+	if !page.Changed(&r) {
+		t.Fatal("恢复并行时不能继续直接读取 RAM")
+	}
+	page, _ = r.Code(0, &cache)
+	r.Write(256*PageSize, 4, 1) // 与第 0 页共用一把锁
+	if page.Changed(&r) {
+		t.Fatal("其他物理页不应影响第 0 页")
+	}
+	next, _ := r.Code(PageSize, &cache)
+	r.Write(PageSize-1, 2, 0x1234)
+	if v, _ := r.Read(PageSize-1, 2); v != 0x1234 || !page.Changed(&r) || !next.Changed(&r) {
+		t.Fatal("跨页写入应使两页同时失效")
+	}
+}

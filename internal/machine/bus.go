@@ -2,6 +2,8 @@ package machine
 
 import (
 	"fmt"
+	"sync"
+	"sync/atomic"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/memory"
 	"github.com/lwy183178053/RISCV_Emulator/internal/virtio"
@@ -12,22 +14,48 @@ const (
 	clintSize  = 0x10000
 	plicSize   = 0x200000 + 2*MaxHarts*0x1000
 	uartSize   = 0x100
-	maxDisks   = 8
+	MaxDisks   = 8
 	virtioBase = 0x10001000
 	virtioSize = 0x1000 // 每个 VirtIO 设备占一个 4 KiB 寄存器窗口
 )
 
-// Bus 按物理地址选设备。RAM 之外的读写可能有副作用，例如读串口会取走一个字节。
+// 每个 hart 各有一个总线端口，记录本轮已执行步数。所有端口都连到同一块主板。
 type Bus struct {
+	*board
+	steps uint64
+}
+
+type board struct {
 	memory.RAM
-	UART      UART
-	CLINT     CLINT
-	RTC       RTC
-	PLIC      PLIC
-	devices   [maxDisks + 1]*virtio.Device // 前八个槽位接磁盘，最后一个接网卡
-	ioChanged bool                         // MMIO 读写都可能改变设备中断线
-	Stopped   bool
-	Reboot    bool
+	UART    UART
+	CLINT   CLINT
+	RTC     RTC
+	PLIC    PLIC
+	devices [MaxDisks + 1]*virtio.Device // 最后一个槽位留给网卡
+	Stopped bool
+	Reboot  bool
+
+	mu      sync.Mutex    // 只保护时钟和外设，普通访存不经过这把锁。
+	changes atomic.Uint64 // 一次外设访问可改变多个 hart 的中断线。
+	elapsed uint64        // 本轮已经计入 mtime 的步数
+}
+
+func (b *Bus) Memory() *memory.RAM { return &b.RAM }
+
+// 同一轮各 hart 并行前进，时钟取最大进度。慢一些的 hart 读时间时也不会倒退。
+func (b *board) advance(steps uint64) {
+	if steps > b.elapsed {
+		b.CLINT.MTime += steps - b.elapsed
+		b.elapsed = steps
+	}
+}
+
+func (b *Bus) Time() uint64 {
+	b.mu.Lock()
+	b.advance(b.steps)
+	now := b.CLINT.MTime
+	b.mu.Unlock()
+	return now
 }
 
 func (b *Bus) attach(slot int, d *virtio.Device) {
@@ -53,7 +81,14 @@ func (b *Bus) Write(addr uint64, size int, v uint64) error {
 
 // 设备只看寄存器相对于各自基地址的偏移。无符号数相减时低于基址会回绕为大数。
 func (b *Bus) mmio(addr uint64, size int, v uint64, write bool) (uint64, error) {
-	b.ioChanged = true
+	// 读寄存器也可能改变设备状态，例如读串口会取走一个字节。
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.Stopped {
+		return 0, nil
+	}
+	b.advance(b.steps)
+	b.changes.Add(1)
 	switch {
 	case addr-b.UART.Base < uartSize && size == 1:
 		return b.UART.access(addr-b.UART.Base, byte(v), write)

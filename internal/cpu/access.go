@@ -17,7 +17,7 @@ func (s *step) read(addr uint64, size int, perm byte) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if perm == executePerm && !s.bus.IsRAM(pa, size) {
+	if perm == executePerm && !s.ram.IsRAM(pa, size) {
 		return 0, fault(1, addr, "只能从 RAM 取指")
 	}
 	v, err := s.bus.Read(pa, size)
@@ -37,7 +37,7 @@ func (s *step) store(addr uint64, size int, v uint64) error {
 			if err != nil {
 				return err
 			}
-			if !s.bus.IsRAM(pa, 1) {
+			if !s.ram.IsRAM(pa, 1) {
 				return fault(7, a, "跨页写入需要 RAM")
 			}
 			target[i] = pa

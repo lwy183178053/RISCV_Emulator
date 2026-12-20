@@ -1,6 +1,6 @@
 package cpu
 
-// 各 hart 轮流执行，共享内存。一次 Step 完成整条 AMO，期间不会切换 hart。
+// aq/rl 组合共用同一处理函数。RAM 操作同步完成，不会跨指令重排。
 var atomicOps = []operation{
 	{0xF9F0707F, 0x1000202F, lr(4)},          // LR.W
 	{0xF800707F, 0x1800202F, sc(4)},          // SC.W
@@ -26,7 +26,7 @@ var atomicOps = []operation{
 	{0xF800707F, 0xE000302F, amo(8, maxuOp)}, // AMOMAXU.D
 }
 
-// 当前保留集覆盖整块 RAM。包括外部 RAM.Write 在内的任意写入都让保留失效。
+// LR 记录物理地址与写入版本，SC 在同一把锁内检查版本并尝试写回。
 type reservation struct {
 	addr    uint64
 	size    int
@@ -42,7 +42,7 @@ func (s *step) atomicAddress(size int, perm byte) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	if !s.bus.IsRAM(pa, size) {
+	if !s.ram.IsRAM(pa, size) {
 		return 0, fault(accessCode(perm), addr, "原子操作需要 RAM")
 	}
 	return pa, nil
@@ -54,11 +54,10 @@ func lr(size int) handler {
 		if err != nil {
 			return err
 		}
-		v, err := s.bus.Read(addr, size)
-		if err != nil {
-			return fault(5, s.src1(), err.Error())
-		}
-		s.reservation = reservation{addr, size, s.bus.WriteVersion()}
+		v, _ := s.ram.Atomic(addr, size, func(_, version uint64) (uint64, bool) {
+			s.reservation = reservation{addr, size, version}
+			return 0, false
+		})
 		return s.putX(sext(v, size*8))
 	}
 }
@@ -69,13 +68,12 @@ func sc(size int) handler {
 		if err != nil {
 			return err
 		}
-		ok := s.reservation == (reservation{addr, size, s.bus.WriteVersion()})
+		_, ok := s.ram.Atomic(addr, size, func(_, version uint64) (uint64, bool) {
+			return s.src2(), s.reservation == (reservation{addr, size, version})
+		})
 		s.reservation = reservation{}
 		if !ok {
 			return s.putX(1)
-		}
-		if err := s.bus.Write(addr, size, s.src2()); err != nil {
-			return fault(7, s.src1(), err.Error())
 		}
 		return s.putX(0)
 	}
@@ -87,16 +85,11 @@ func amo(size int, fn binaryOp) handler {
 		if err != nil {
 			return err
 		}
-		old, err := s.bus.Read(addr, size)
-		if err != nil {
-			return fault(7, s.src1(), err.Error())
-		}
-		old = sext(old, size*8)
 		b := sext(s.src2(), size*8)
-		if err := s.bus.Write(addr, size, fn(old, b)); err != nil {
-			return fault(7, s.src1(), err.Error())
-		}
-		return s.putX(old)
+		old, _ := s.ram.Atomic(addr, size, func(v, _ uint64) (uint64, bool) {
+			return fn(sext(v, size*8), b), true
+		})
+		return s.putX(sext(old, size*8))
 	}
 }
 

@@ -13,6 +13,10 @@ const (
 	locked      = 0x80
 )
 
+func isPMP(addr uint32) bool {
+	return addr == pmpcfg0 || addr == pmpcfg2 || addr >= pmpaddr0 && addr < pmpaddr0+pmpCount
+}
+
 func (c *CPU) config(i int) byte {
 	return byte(c.CSR[pmpcfg0+2*(i/8)] >> (8 * (i % 8)))
 }

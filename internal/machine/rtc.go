@@ -12,11 +12,15 @@ const rtcBase = 0x101000
 const rtcIRQ = 11
 
 func (r *RTC) now(ticks uint64) uint64 {
-	return r.base + ticks*(1_000_000_000/Timebase)
+	return r.base + ticks
+}
+
+func (r *RTC) due(ticks uint64) bool {
+	return r.armed && r.now(ticks) >= r.alarm
 }
 
 func (r *RTC) interrupt(ticks uint64) bool {
-	if r.armed && r.now(ticks) >= r.alarm {
+	if r.due(ticks) {
 		r.armed, r.pending = false, true
 	}
 	return r.enabled && r.pending

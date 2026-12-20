@@ -3,7 +3,6 @@ package vm
 import (
 	"fmt"
 	"os"
-	"strings"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
 )
@@ -16,9 +15,6 @@ func (cfg config) attach(m *machine.Machine, dir *os.Root, media string) (err er
 		}
 	}
 	if media != "" {
-		if strings.HasSuffix(strings.ToLower(media), ".gz") {
-			return fmt.Errorf("请先解压安装镜像")
-		}
 		f, err := os.Open(media)
 		if err != nil {
 			return err
@@ -69,14 +65,19 @@ func (d disk) open(dir *os.Root, system, installing bool) (file *os.File, create
 		f, err := dir.Open(d.File)
 		return f, false, err
 	}
-	if !system || !installing {
-		f, err := dir.OpenFile(d.File, os.O_RDWR, 0)
-		if !os.IsNotExist(err) || system || d.SizeGiB == 0 {
-			return f, false, err
-		}
+	if system && installing {
+		return d.create(dir)
 	}
-	if d.SizeGiB < 1 || d.SizeGiB >= 1<<33 { // 转成字节后需能用 int64 表示
-		return nil, false, fmt.Errorf("新建 %s 需要有效的 size_gib", d.File)
+	f, err := dir.OpenFile(d.File, os.O_RDWR, 0)
+	if !system && os.IsNotExist(err) && d.SizeGiB > 0 {
+		return d.create(dir)
+	}
+	return f, false, err
+}
+
+func (d disk) create(dir *os.Root) (*os.File, bool, error) {
+	if d.SizeGiB == 0 {
+		return nil, false, fmt.Errorf("新建 %s 需要指定 size_gib", d.File)
 	}
 	f, err := dir.OpenFile(d.File, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0600)
 	if os.IsExist(err) {

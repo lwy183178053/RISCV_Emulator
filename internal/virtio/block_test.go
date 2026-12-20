@@ -51,7 +51,8 @@ func TestBlock(t *testing.T) {
 	}
 
 	// 通过只读设备的队列读回。三个描述符依次指向请求头、数据和状态字节。
-	ram := &memory.RAM{Data: make([]byte, 1024)}
+	ram := memory.New(0, 2*memory.PageSize, true)
+	const payload = memory.PageSize
 	q := queue{size: 4, ready: true, avail: 64, used: 80}
 	ro.regs.queues[0] = q
 	ro.regs.status = 4
@@ -59,7 +60,7 @@ func TestBlock(t *testing.T) {
 		addr        uint64
 		size        uint32
 		flags, next uint16
-	}{{128, 16, 1, 1}, {512, sectorSize, 3, 2}, {144, 1, 2, 0}}
+	}{{128, 16, 1, 1}, {payload, sectorSize, 3, 2}, {144, 1, 2, 0}}
 	if _, err := binary.Encode(ram.Data, le, table); err != nil {
 		t.Fatal(err)
 	}
@@ -67,10 +68,14 @@ func TestBlock(t *testing.T) {
 	ram.Data[128] = blkIn
 	ram.Data[136] = 1 // 请求扇区号
 	ram.Data[144] = 255
-	if _, err := ro.Access(ram, 0x50, 4, 0, true); err != nil {
+	code, _ := ram.Code(payload, new(memory.CodeCache))
+	if _, err := ro.Access(&ram, 0x50, 4, 0, true); err != nil {
 		t.Fatal(err)
 	}
-	if ram.Data[144] != ok || ram.Data[q.used+2] != 1 || !ro.Interrupt() || !bytes.Equal(ram.Data[512:], want) {
+	if !code.Changed(&ram) {
+		t.Fatal("DMA 写入后必须重新取指")
+	}
+	if ram.Data[144] != ok || ram.Data[q.used+2] != 1 || !ro.Interrupt() || !bytes.Equal(ram.Data[payload:payload+sectorSize], want) {
 		t.Fatal("磁盘数据、完成状态或中断错误")
 	}
 }

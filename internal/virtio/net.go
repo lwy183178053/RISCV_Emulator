@@ -27,7 +27,7 @@ func NewNet(mac [6]byte) *Net {
 	return n
 }
 
-// SetLink 模拟插拔网线。只有模拟线程能改变设备状态和客机内存。
+// SetLink 在两轮执行之间模拟插拔网线，此时所有 hart 都已暂停。
 func (n *Net) SetLink(tx chan<- []byte) {
 	n.tx = tx
 	n.config[6] = 0

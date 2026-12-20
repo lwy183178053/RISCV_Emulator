@@ -50,9 +50,11 @@ func TestCLINT(t *testing.T) {
 	m.Harts[0].CSR[0x300] |= 8
 	m.Harts[0].CSR[0x304] = 1 << 7
 	m.Harts[0].CSR[0x305] = m.RAM.Base + 32
-	if _, err := m.Run(1); err != nil || m.CLINT.MTime != 1234 {
+	idle, err := m.Run(1)
+	if err != nil || idle != 1233 || m.CLINT.MTime != 1 {
 		t.Fatalf("WFI %v", err)
 	}
+	m.CLINT.MTime += idle
 	if _, err := m.Run(1); err != nil || m.Harts[0].CSR[0x342] != 1<<63|7 || m.Harts[0].CSR[0x341] != m.RAM.Base+4 {
 		t.Fatalf("MTI %v", err)
 	}
@@ -79,36 +81,49 @@ func TestTimerDuringQuantum(t *testing.T) {
 
 func TestHartWake(t *testing.T) {
 	m := New(64, 2, 1)
+	defer m.Close()
 	m.Write(m.RAM.Base, 4, 0x10500073)   // wfi
 	m.Write(m.RAM.Base+4, 4, 0x00108093) // addi x1, x1, 1
 	for i := range m.Harts {
 		m.Harts[i].CSR[0x304] = 1 << 3 // 允许机器软件中断，全局中断仍关闭
 	}
 	m.Write(m.CLINT.Base+0x4008, 8, 100)
-	if _, err := m.Run(1); err != nil || m.CLINT.MTime != 100 {
-		t.Fatal("空闲时应等到最近的定时器", err)
+	if idle, err := m.Run(1); err != nil || idle != 99 || m.CLINT.MTime != 1 {
+		t.Fatal("两条并行的 WFI 只计一个时钟刻度", err)
 	}
 	m.Write(m.CLINT.Base+4, 4, 1) // 只唤醒 hart 1
 	if _, err := m.Run(1); err != nil || !m.Harts[0].waiting || m.Harts[1].X[1] != 1 {
 		t.Fatal("软件中断唤醒目标错误", err)
 	}
+	// hart 1 保持忙碌。hart 0 的定时器到期时应结束这一轮，不能让它再等 1024 步。
+	m.Write(m.RAM.Base+8, 4, 0x0000006f) // jal x0, 0
+	m.Harts[0].CSR[0x304] = 1 << 7
+	m.CLINT.MTimeCmp[0] = 5
+	if _, err := m.Run(1024); err != nil || m.CLINT.MTime != 5 {
+		t.Fatal("跳过了休眠 hart 的定时器", m.CLINT.MTime, err)
+	}
+	if _, err := m.Run(1); err != nil || m.Harts[0].X[1] != 1 {
+		t.Fatal("定时器未唤醒 hart 0", err)
+	}
 }
 
 func TestSharedReservation(t *testing.T) {
 	m := New(64, 2, 1)
+	defer m.Close()
 	m.Write(m.RAM.Base, 4, 0x1000a1af)   // lr.w x3, (x1)
 	m.Write(m.RAM.Base+4, 4, 0x1820a1af) // sc.w x3, x2, (x1)
 	for id := range m.Harts {
 		m.Harts[id].X[1] = m.RAM.Base + 32
 		m.Harts[id].X[2] = uint64(id + 1)
 	}
-	// 两个 hart 先读同一地址，再依次尝试写回。只有第一个能成功。
+	// 第一轮同时保留，第二轮竞争写回，任一 hart 都可能先获得锁。
 	for range 2 {
 		if _, err := m.Run(1); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if v, _ := m.Read(m.RAM.Base+32, 4); v != 1 || m.Harts[0].X[3] != 0 || m.Harts[1].X[3] != 1 {
+	v, _ := m.Read(m.RAM.Base+32, 4)
+	if (v != 1 && v != 2) || m.Harts[v-1].X[3] != 0 || m.Harts[2-v].X[3] != 1 {
 		t.Fatal("另一 hart 的写入应使 LR 保留失效")
 	}
 }
@@ -126,12 +141,24 @@ func TestRTC(t *testing.T) {
 	m.Write(rtcBase+8, 4, 1)
 	m.Write(rtcBase+16, 4, 1)
 	m.Harts[0].waiting = true
-	if m.RTC.interrupt(1) || m.advanceClock() != 1 || !m.RTC.interrupt(2) {
+	if m.RTC.interrupt(1) || m.idleTicks() != 1 || !m.RTC.interrupt(2) {
 		t.Fatal("RTC 闹钟未在预期时刻触发")
 	}
 	m.Write(rtcBase+28, 4, 1)
 	if m.RTC.interrupt(3) {
 		t.Fatal("RTC 中断没有清除")
+	}
+}
+
+func TestAlarmDuringQuantum(t *testing.T) {
+	m := New(64, 1, 1)
+	m.Write(m.RAM.Base, 4, 0x0000006f) // jal x0, 0
+	m.RTC = RTC{armed: true, enabled: true, alarm: 5}
+	if _, err := m.Run(3); err != nil || m.RTC.pending {
+		t.Fatal("闹钟提前触发", err)
+	}
+	if _, err := m.Run(4); err != nil || m.RTC.armed || m.PLIC.Pending&(1<<rtcIRQ) == 0 {
+		t.Fatal("轮次中间到期的闹钟未送达 PLIC", err)
 	}
 }
 

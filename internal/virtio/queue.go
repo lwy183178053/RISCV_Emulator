@@ -11,7 +11,7 @@ const maxQueue = 128
 
 type request func([]buffer) (uint32, error)
 
-// split virtqueue 在客户机 RAM 中有三个区域，地址由驱动通过 MMIO 写入。
+// 分离式队列的描述符表、可用环和已用环都在客机 RAM 中，驱动通过 MMIO 写入各自的地址。
 type queue struct {
 	size              uint32
 	ready             bool
@@ -21,7 +21,7 @@ type queue struct {
 
 type buffer struct {
 	data  []byte
-	write bool // 设备能否写入这段客户机内存
+	write bool // 设备能否写入这段客机内存
 }
 
 var le = binary.LittleEndian
@@ -43,6 +43,9 @@ func (q *queue) chain(ram *memory.RAM, table []byte, id uint16) ([]buffer, error
 			return nil, fmt.Errorf("未协商间接描述符")
 		}
 		list = append(list, buffer{data, flags&2 != 0})
+		if flags&2 != 0 {
+			ram.MarkWritten(addr, uint64(length))
+		}
 		if flags&1 == 0 {
 			return list, nil
 		}
@@ -55,9 +58,15 @@ func (q *queue) chain(ram *memory.RAM, table []byte, id uint16) ([]buffer, error
 func (d *Device) consume(ram *memory.RAM, index uint32, limit int, handle request) error {
 	q := &d.regs.queues[index]
 	size := uint64(q.size)
-	if !q.ready || size == 0 || size > maxQueue || size&(size-1) != 0 || q.desc%16 != 0 || q.avail%2 != 0 || q.used%4 != 0 {
+	if !q.ready || size == 0 || size > maxQueue || size&(size-1) != 0 {
 		return fmt.Errorf("无效的 VirtIO 队列配置")
 	}
+	if q.desc%16 != 0 || q.avail%2 != 0 || q.used%4 != 0 {
+		return fmt.Errorf("VirtIO 队列地址未对齐")
+	}
+	// 描述符、数据区和已用环都直接指向 RAM，直到处理完才能交还给各 hart。
+	ram.LockDMA()
+	defer ram.UnlockDMA()
 	table, err := ram.Range(q.desc, size*16)
 	if err != nil {
 		return err
@@ -90,7 +99,7 @@ func (d *Device) consume(ram *memory.RAM, index uint32, limit int, handle reques
 		le.PutUint32(used[8+slot*8:], n)
 		q.next++
 		le.PutUint16(used[2:], q.next)
-		ram.Writes++ // DMA 也会使 LR/SC 保留失效
+		ram.MarkWritten(q.used, uint64(len(used)))
 		if le.Uint16(avail)&1 == 0 {
 			d.regs.interrupt |= irqUsed
 		}

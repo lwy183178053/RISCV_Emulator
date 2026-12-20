@@ -48,10 +48,12 @@ const (
 	mpp   = 3 << 11
 	fs    = 3 << 13
 	mprv  = 1 << 17
+	sum   = 1 << 18
+	mxr   = 1 << 19
 	tvm   = 1 << 20
 	tw    = 1 << 21
 	tsr   = 1 << 22
-	sMask = sIE | sPIE | spp | fs | 1<<18 | 1<<19
+	sMask = sIE | sPIE | spp | fs | sum | mxr
 	mMask = sMask | mIE | mPIE | mpp | mprv | tvm | tw | tsr
 )
 
@@ -104,7 +106,7 @@ func csr(s *step) error {
 }
 
 func (c *CPU) readCSR(addr uint32) (uint64, bool) {
-	if addr == pmpcfg0 || addr == pmpcfg2 || addr >= pmpaddr0 && addr < pmpaddr0+pmpCount {
+	if isPMP(addr) {
 		return c.CSR[addr], true
 	}
 	switch addr {
@@ -153,7 +155,7 @@ func (c *CPU) readCSR(addr uint32) (uint64, bool) {
 			return c.CSR[minstret], true
 		}
 		if addr == timeCSR {
-			return c.Time, true
+			return c.scratch.bus.Time(), true
 		}
 		return c.CSR[mcycle], true
 	case stvec, scounteren, sscratch, sepc, scause, stval,
@@ -164,7 +166,7 @@ func (c *CPU) readCSR(addr uint32) (uint64, bool) {
 }
 
 func (c *CPU) writeCSR(addr uint32, v uint64) {
-	if addr == pmpcfg0 || addr == pmpcfg2 || addr >= pmpaddr0 && addr < pmpaddr0+pmpCount {
+	if isPMP(addr) {
 		c.writePMP(addr, v)
 		c.flushTLB()
 		return
@@ -201,7 +203,7 @@ func (c *CPU) writeCSR(addr uint32, v uint64) {
 		c.CSR[mie] = c.CSR[mie]&^mask | v&mask
 		return
 	case sip, mip:
-		mask := uint64(ssip | stip | seip)
+		mask := uint64(sInterrupts)
 		if addr == sip {
 			mask = ssip & c.CSR[mideleg]
 		}
@@ -216,9 +218,9 @@ func (c *CPU) writeCSR(addr uint32, v uint64) {
 	case medeleg:
 		v &= 0xb3ff
 	case mideleg:
-		v &= 0x222
+		v &= sInterrupts
 	case mie:
-		v &= 0xaaa
+		v &= sInterrupts | mInterrupts
 	case scounteren, mcounteren:
 		v &= 7
 	case mcountinhibit:

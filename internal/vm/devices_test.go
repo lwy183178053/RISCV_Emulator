@@ -1,12 +1,40 @@
 package vm
 
 import (
+	"net/netip"
 	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
 )
+
+func TestIdleInput(t *testing.T) {
+	m := machine.New(64, 1, 1)
+	m.Write(m.RAM.Base, 4, 0x10500073) // WFI
+	m.CLINT.MTimeCmp[0] = 100
+	input := make(chan []byte, 2)
+	input <- []byte{'A'}
+	input <- []byte{0x1d} // Ctrl+]
+	if err := run(m, input, nil); err != nil {
+		t.Fatal(err)
+	}
+	if string(m.UART.RX) != "A" || m.CLINT.MTime != 1 {
+		t.Fatal("已有串口输入时，时钟只能前进 WFI 本身占用的一步")
+	}
+}
+
+func TestRouterAddress(t *testing.T) {
+	m := machine.New(64, 1, 1)
+	n := network{MAC: "02:aa:bb:cc:dd:ee"}
+	if err := n.attach(m); err != nil || netip.AddrPortFrom(n.RouterIP, n.RouterPort) != defaultRouter {
+		t.Fatal("旧机器未使用默认路由器", err)
+	}
+	n.RouterIP = netip.MustParseAddr("0.0.0.0")
+	if n.attach(m) == nil {
+		t.Fatal("应拒绝非本机回环地址")
+	}
+}
 
 func TestTopology(t *testing.T) {
 	dir, err := os.OpenRoot(t.TempDir())

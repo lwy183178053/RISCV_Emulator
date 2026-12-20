@@ -33,15 +33,17 @@ type registers struct {
 	queues                          [2]queue
 }
 
-// MMIO 寄存器宽 32 位，0x100 之后为按字节编址的设备配置。
+// MMIO 寄存器宽 32 位。从 0x100 起可以按 1、2、4、8 字节读取设备配置。
 func (d *Device) Access(ram *memory.RAM, offset uint64, size int, v uint32, write bool) (uint64, error) {
 	if offset >= 0x100 {
-		if write || size != 1 && size != 2 && size != 4 && size != 8 || offset > 0x140-uint64(size) {
+		start := offset - 0x100
+		validSize := size == 1 || size == 2 || size == 4 || size == 8
+		if write || !validSize || start > uint64(len(d.config)-size) {
 			return 0, fmt.Errorf("无效的 VirtIO 配置访问 %#x", offset)
 		}
 		var value uint64
 		for i := range size {
-			value |= uint64(d.config[offset-0x100+uint64(i)]) << (8 * i)
+			value |= uint64(d.config[start+uint64(i)]) << (8 * i)
 		}
 		return value, nil
 	}

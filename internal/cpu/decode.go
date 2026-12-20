@@ -21,6 +21,12 @@ func (i instruction) immJ() uint64 {
 }
 
 type handler func(*step) error
+
+type decoded struct {
+	i   instruction // 可直接交给执行函数的 32 位编码
+	run handler
+}
+
 type operation struct {
 	mask, match instruction
 	execute     handler
@@ -28,6 +34,7 @@ type operation struct {
 
 // 每个扩展在自己的文件中维护表。固定编码位与指令速查表一致。
 var byOpcode [128][]operation
+var compressedTable [1 << 16]decoded
 
 func init() {
 	// 先按低 7 位分组，保持原表中各指令的匹配顺序。
@@ -35,6 +42,13 @@ func init() {
 		for _, op := range table {
 			opcode := op.match & 127
 			byOpcode[opcode] = append(byOpcode[opcode], op)
+		}
+	}
+	// 压缩指令只有 16 位，展开结果和 PC 无关。初始化一次，所有 hart 共用。
+	for raw := range compressedTable {
+		if raw&3 != 3 {
+			i := expand(instruction(raw))
+			compressedTable[raw] = decoded{i, decode(i)}
 		}
 	}
 }

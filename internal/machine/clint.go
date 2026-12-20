@@ -2,7 +2,7 @@ package machine
 
 import "fmt"
 
-// 普通指令推进 1 ns 虚拟时间。过低的虚拟主频会让安装器在 udev 就绪前超时。
+// 设备树公布的计时频率。每个 tick 为 1 ns，所有 hart 共用同一个 mtime。
 const Timebase = 1_000_000_000
 
 // CLINT 共享 mtime，每个 hart 有独立的定时器比较值和软件中断。

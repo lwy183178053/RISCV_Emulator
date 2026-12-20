@@ -8,12 +8,15 @@ const (
 	mtip         = 1 << 7
 	seip         = 1 << 9
 	meip         = 1 << 11
+
+	sInterrupts = ssip | stip | seip
+	mInterrupts = msip | mtip | meip
 )
 
-// SetSignals 在指令边界采样 CLINT 和 PLIC。不覆盖固件写入的 S 级挂起位。
+// SetSignals 更新 CLINT 和 PLIC 的中断电平，保留固件写入的 S 级挂起位。
 func (c *CPU) SetSignals(software, timer, externalM, externalS bool) {
 	c.seip = externalS
-	v := c.CSR[mip] &^ (msip | mtip | meip)
+	v := c.CSR[mip] &^ mInterrupts
 	if software {
 		v |= msip
 	}

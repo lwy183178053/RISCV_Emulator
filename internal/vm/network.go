@@ -7,17 +7,19 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
 	"github.com/lwy183178053/RISCV_Emulator/internal/virtio"
 )
 
-const routerPort = 26050
+var defaultRouter = netip.MustParseAddrPort("127.0.0.1:26050")
 
 type network struct {
-	MAC        string `json:"mac"`
-	RouterPort uint16 `json:"router_port"`
+	MAC        string     `json:"mac"`
+	RouterIP   netip.Addr `json:"router_ip"`
+	RouterPort uint16     `json:"router_port"`
 }
 
 // 新建虚拟机时分配本地单播地址，写入配置后随整机一起移动。
@@ -25,13 +27,23 @@ func newNetwork() *network {
 	mac := make(net.HardwareAddr, 6)
 	rand.Read(mac)
 	mac[0] = 0x02
-	return &network{MAC: mac.String(), RouterPort: routerPort}
+	return &network{MAC: mac.String(), RouterIP: defaultRouter.Addr(), RouterPort: defaultRouter.Port()}
 }
 
+// 这里是宿主机上的接线地址。客机的 IP、网关、DNS 由 Ubuntu 设置或通过 DHCP 获取。
 func (n *network) attach(m *machine.Machine) error {
+	if !n.RouterIP.IsValid() {
+		n.RouterIP = defaultRouter.Addr()
+	}
+	if !n.RouterIP.Is4() || !n.RouterIP.IsLoopback() {
+		return fmt.Errorf("network.router_ip 必须是本机 IPv4 回环地址")
+	}
+	if n.RouterPort == 0 {
+		n.RouterPort = defaultRouter.Port()
+	}
 	mac, err := net.ParseMAC(n.MAC)
-	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" || mac.String() == "02:52:56:64:00:01" {
-		return fmt.Errorf("network.mac 应为独立的单播 MAC 地址，例如 02:52:56:64:00:10")
+	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || [6]byte(mac) == [6]byte{} {
+		return fmt.Errorf("network.mac 应为非零的 6 字节单播 MAC 地址")
 	}
 	m.AttachNet([6]byte(mac))
 	return nil
@@ -44,11 +56,7 @@ type netEvent struct {
 }
 
 func (n *network) connect(ctx context.Context, events chan<- netEvent) {
-	port := n.RouterPort
-	if port == 0 {
-		port = routerPort
-	}
-	addr := fmt.Sprintf("127.0.0.1:%d", port)
+	addr := netip.AddrPortFrom(n.RouterIP, n.RouterPort).String()
 	dialer := net.Dialer{Timeout: 2 * time.Second}
 	for ctx.Err() == nil {
 		conn, err := dialer.DialContext(ctx, "tcp4", addr)
@@ -96,7 +104,7 @@ func serveLink(ctx context.Context, conn net.Conn, events chan<- netEvent) {
 	}
 }
 
-// 读写由宿主机并行处理。网卡寄存器和 RAM 始终留给模拟线程访问。
+// 后台只收发以太网帧，通过通道交给虚拟机，避免直接访问网卡寄存器和客机内存。
 func writeFrames(ctx context.Context, conn net.Conn, tx <-chan []byte) {
 	defer conn.Close()
 	var buf [4 + virtio.MaxFrame]byte

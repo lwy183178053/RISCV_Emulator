@@ -20,7 +20,7 @@ vms/ubuntu/
 └── system.img       虚拟硬盘，装有 GPT、EFI 分区和 Ubuntu
 ```
 
-关机后编辑 `config.json`。默认是 1 核、每核 1 线程。把 `cores` 设为 2、`threads_per_core` 设为 2，重启后用 `nproc` 可看到 4 个逻辑 CPU。模拟器[轮流执行各硬件线程](doc/Ubuntu启动.md#核心与硬件线程)，增加核心数不保证提速。
+关机后编辑虚拟机目录中的 `config.json`。默认是 1 核、每核 1 线程。把 `cores` 和 `threads_per_core` 都设为 2，重新启动后用 `nproc` 可看到 4 个逻辑 CPU。多个就绪的 hart [通过 Go 的 goroutine 并行执行](doc/Ubuntu启动.md#核心与硬件线程)，无需额外开关。并行任务可以利用宿主机的多个核心，单线程任务仍受单个 hart 的速度限制。详见[四个 hart 的并行实测](doc/Ubuntu启动.md#四个-hart-的并行实测)。
 
 ## 首次安装
 
@@ -50,10 +50,14 @@ go run . vms/lab
 go run -C router .
 ```
 
-各台虚拟机仍用 `go run . 虚拟机目录` 启动。新建机器会分配独立 MAC，Ubuntu 用 DHCP 获得 IPv4 地址。路由器提供局域网互通、DNS 和出站 NAT。未运行路由器时网线处于断开状态。旧机器如何添加网卡、怎样配置固定 IP，见[虚拟网络](doc/虚拟网络.md)。
+各台虚拟机仍用 `go run . 虚拟机目录` 启动。新建机器会分配独立 MAC，Ubuntu 可用 DHCP 获得 IPv4 地址。路由器提供局域网互通、DNS 和出站 NAT。未运行路由器时网线处于断开状态。
+
+在 [router/config.json](router/config.json) 中调整网段、网关、MTU 和 DHCP 地址池。若更改宿主机上的监听地址或端口，也要修改虚拟机 `network` 里的 `router_ip` 或 `router_port`。详见[虚拟网络](doc/虚拟网络.md)。
 
 ## 阅读与验证
 
 [开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [磁盘引导与总线](doc/Ubuntu启动.md)
 
-`go test ./...` 和 `go vet ./...` 无需镜像。`go test -tags integration -count=1 -v ./internal/vm` 使用真实固件和安装盘，在临时目录中验证能否进入 GRUB 菜单。
+`go test ./...`、`go vet ./...` 和 `go test -C router ./...` 无需镜像。`go test -tags integration -count=1 -v ./internal/vm` 使用真实固件和安装盘，在临时目录中验证能否进入 GRUB 菜单。
+
+在支持 Go 竞态检测的环境中，可用 `go test -race ./...` 检查共享内存和多 hart 调度。四个 hart 同时更新一个计数器的例子见[并行测试](internal/machine/run_test.go)。

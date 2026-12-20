@@ -7,7 +7,7 @@ import (
 )
 
 // 终端进入原始模式后，回显、退格和 Ctrl+C 都由客机处理。
-// 只有模拟线程修改 UART，读取宿主机键盘的 goroutine 通过通道交付字节。
+// 读取宿主机键盘的 goroutine 通过通道交付字节，主循环在轮次之间写入 UART。
 func console() (<-chan []byte, func(), error) {
 	fd := int(os.Stdin.Fd())
 	restore := func() {}

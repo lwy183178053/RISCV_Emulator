@@ -6,10 +6,15 @@ import (
 	"github.com/lwy183178053/RISCV_Emulator/internal/memory"
 )
 
+type testBus struct{ *memory.RAM }
+
+func (b testBus) Memory() *memory.RAM { return b.RAM }
+func (testBus) Time() uint64          { return 0 }
+
 func setup() (*CPU, *memory.RAM) {
 	c := &CPU{}
 	r := &memory.RAM{Base: 0x80000000, Data: make([]byte, 512)}
-	c.Reset(r.Base, r)
+	c.Reset(r.Base, testBus{r})
 	// 这些指令测试没有固件，代替 M 模式固件开放全部地址供 S/U 访问。
 	c.writeCSR(pmpaddr0, ^uint64(0))
 	c.writeCSR(pmpcfg0, 0x1f)

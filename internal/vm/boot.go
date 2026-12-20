@@ -5,6 +5,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,8 +16,15 @@ import (
 // Boot 只预装固件和引导程序。U-Boot 查找 EFI，GRUB 从磁盘读取内核和 initrd。
 func Boot(path, media string) error {
 	if media != "" {
-		if _, err := os.Stat(media); err != nil {
+		if strings.EqualFold(filepath.Ext(media), ".gz") {
+			return fmt.Errorf("请先解压安装镜像")
+		}
+		info, err := os.Stat(media)
+		if err != nil {
 			return err
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 || info.Size()%512 != 0 {
+			return fmt.Errorf("安装镜像必须是 512 字节对齐的非空磁盘文件")
 		}
 		if err := os.MkdirAll(path, 0700); err != nil {
 			return err
@@ -29,6 +38,9 @@ func Boot(path, media string) error {
 	cfg, err := loadConfig(dir)
 	if err != nil {
 		return err
+	}
+	if len(cfg.Disks) > machine.MaxDisks || media != "" && len(cfg.Disks) == machine.MaxDisks {
+		return fmt.Errorf("含安装介质最多接入 %d 块磁盘", machine.MaxDisks)
 	}
 	sbi, err := firmware(dir, cfg.OpenSBI)
 	if err != nil {
@@ -54,7 +66,7 @@ func Boot(path, media string) error {
 		if err == nil {
 			err = run(m, input, cfg.Network)
 		}
-		m.CloseDisks()
+		m.Close()
 		if err != nil || !m.Reboot {
 			return err
 		}
@@ -81,7 +93,8 @@ func run(m *machine.Machine, input <-chan []byte, network *network) error {
 	}
 
 	for !m.Stopped {
-		idleTicks, err := m.Run(1024)
+		// 分批同步各 hart，减少 goroutine 唤醒。批内仍按定时器和设备变化采样中断。
+		idleTicks, err := m.Run(16384)
 		if err != nil {
 			return err
 		}
@@ -92,20 +105,21 @@ func run(m *machine.Machine, input <-chan []byte, network *network) error {
 			m.UART.TX = m.UART.TX[:0]
 		}
 
-		// 两个缓冲通道都只有本循环读取。CPU 忙且没有输入时直接执行下一轮。
+		// 已有输入就立即处理。只有所有 hart 都在 WFI 且没有输入时才等待。
+		var start time.Time
 		var wake <-chan time.Time
-		if idleTicks > 0 {
-			wake = time.After(time.Duration(idleTicks) * time.Second / machine.Timebase)
-		} else if len(input) == 0 && len(events) == 0 {
-			continue
+		if len(input) == 0 && len(events) == 0 {
+			if idleTicks == 0 {
+				continue
+			}
+			start = time.Now()
+			wake = time.After(time.Duration(idleTicks))
 		}
-		// 全部 hart 都在 WFI 时，按键和网卡都能提前唤醒模拟器。
 		select {
 		case <-wake:
 		case data, ok := <-input:
 			if !ok {
 				input = nil
-				continue
 			}
 			if bytes.IndexByte(data, 0x1d) >= 0 { // Ctrl+]
 				return nil
@@ -117,6 +131,10 @@ func run(m *machine.Machine, input <-chan []byte, network *network) error {
 			} else if err := m.Net.Receive(&m.RAM, e.frame); err != nil {
 				return err
 			}
+		}
+		// 串口或网卡可提前唤醒，也不能因宿主机调度延迟而越过下一个定时器。
+		if wake != nil {
+			m.CLINT.MTime += min(idleTicks, uint64(time.Since(start)))
 		}
 	}
 	return nil

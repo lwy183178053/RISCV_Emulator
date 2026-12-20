@@ -1,0 +1,146 @@
+package machine
+
+import "fmt"
+
+// Run 让就绪的 hart 并行执行。只有一个 hart 就绪时直接在调用方运行。
+// 轮次之间所有 hart 都已暂停，主循环可安全地收发串口和网络数据。
+func (m *Machine) Run(quantum int) (uint64, error) {
+	if quantum <= 0 || m.Stopped {
+		return 0, nil
+	}
+	m.elapsed = 0
+	active, runnable := 0, 0
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		h.port.steps = 0
+		h.err = nil
+		if h.waiting {
+			m.signals(id)
+			h.waiting = h.EnabledInterrupts() == 0
+		}
+		if !h.waiting {
+			active++
+			runnable = id
+		} else {
+			// 其他 hart 运行时，不能跳过等待中的 hart 的定时器。
+			quantum = int(m.untilTimer(id, uint64(quantum)))
+		}
+	}
+	if active == 0 {
+		return m.idleTicks(), nil
+	}
+	if active == 1 {
+		m.RAM.RunAlone(func() { m.runHart(runnable, quantum) })
+	} else {
+		m.runParallel(quantum)
+	}
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		m.advance(h.port.steps)
+		if h.err != nil {
+			return 0, fmt.Errorf("hart %d PC=%#x %w", id, h.PC, h.err)
+		}
+	}
+	return m.idleTicks(), nil
+}
+
+// hart 0 使用当前 goroutine，其他 hart 各复用一个工作 goroutine。
+func (m *Machine) runParallel(quantum int) {
+	for id := 1; id < len(m.Harts); id++ {
+		h := &m.Harts[id]
+		if h.waiting {
+			continue
+		}
+		if h.work == nil {
+			work := make(chan int, 1)
+			h.work = work
+			m.workers.Go(func() {
+				for n := range work {
+					m.runHart(id, n)
+					m.round.Done()
+				}
+			})
+		}
+		m.round.Add(1)
+		h.work <- quantum
+	}
+	if !m.Harts[0].waiting {
+		m.runHart(0, quantum)
+	}
+	m.round.Wait()
+}
+
+// 每个 hart 只修改自己的寄存器。外设变化或定时器到期时才持锁更新中断线。
+func (m *Machine) runHart(id, quantum int) {
+	h := &m.Harts[id]
+	b := &h.port
+	var seen, next uint64
+	for b.steps < uint64(quantum) {
+		if b.steps == next || b.changes.Load() != seen {
+			b.mu.Lock()
+			b.advance(b.steps)
+			m.signals(id)
+			seen = b.changes.Load()
+			next = b.elapsed + m.untilTimer(id, uint64(quantum)-b.elapsed)
+			stopped := b.Stopped
+			b.mu.Unlock()
+			if stopped {
+				return
+			}
+		}
+		idle, err := h.Step()
+		if err != nil {
+			h.err = err
+			return
+		}
+		b.steps++
+		if idle {
+			h.waiting = true
+			return
+		}
+	}
+}
+
+// 到最近的定时器、RTC 闹钟或 mtime 回绕还有多少纳秒。
+func (m *Machine) untilTimer(id int, ticks uint64) uint64 {
+	now := m.CLINT.MTime
+	if cmp := m.CLINT.MTimeCmp[id]; cmp > now {
+		ticks = min(ticks, cmp-now)
+	}
+	if now != 0 {
+		ticks = min(ticks, -now)
+	}
+	if m.RTC.armed {
+		ticks = min(ticks, m.RTC.alarm-m.RTC.now(now))
+	}
+	return ticks
+}
+
+// 其他 hart 可能刚刚发来软件中断。全部仍在 WFI 时，才允许主循环等待输入。
+func (m *Machine) idleTicks() uint64 {
+	ticks := uint64(Timebase / 100)
+	for id := range m.Harts {
+		h := &m.Harts[id]
+		if !h.waiting {
+			return 0
+		}
+		m.signals(id)
+		if h.EnabledInterrupts() != 0 {
+			return 0
+		}
+		ticks = m.untilTimer(id, ticks)
+	}
+	return ticks
+}
+
+// Close 在最后一次 Run 返回后调用。先等待各 hart 退出，再关闭磁盘。
+func (m *Machine) Close() {
+	for id := range m.Harts {
+		if work := m.Harts[id].work; work != nil {
+			close(work)
+			m.Harts[id].work = nil
+		}
+	}
+	m.workers.Wait()
+	m.CloseDisks()
+}

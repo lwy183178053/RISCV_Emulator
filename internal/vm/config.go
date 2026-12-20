@@ -11,6 +11,11 @@ import (
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
 )
 
+const (
+	defaultSBI   = "fw_dynamic.bin"
+	defaultUBoot = "u-boot.bin"
+)
+
 // 每台虚拟机有自己的配置、固件和磁盘。路径都相对于该机目录。
 type config struct {
 	Model          string   `json:"model"`
@@ -31,14 +36,18 @@ type disk struct {
 
 func loadConfig(dir *os.Root) (config, error) {
 	cfg := config{
-		Model: "MyRV64", Cores: 1, ThreadsPerCore: 1, MemoryMiB: 4096,
-		OpenSBI: "fw_dynamic.bin", UBoot: "u-boot.bin",
-		Disks: []disk{{File: "system.img", SizeGiB: 16}},
+		Model: machine.DefaultModel, Cores: 1, ThreadsPerCore: 1, MemoryMiB: 4096,
+		OpenSBI: defaultSBI, UBoot: defaultUBoot,
 	}
 	data, err := readSmall(dir, "config.json")
 	if os.IsNotExist(err) {
+		// 只有新机器才自动配盘和网卡，不向已有配置补装设备。
+		cfg.Disks = []disk{{File: "system.img", SizeGiB: 16}}
 		cfg.Network = newNetwork()
-		data, _ = json.MarshalIndent(cfg, "", "  ")
+		data, err = json.MarshalIndent(cfg, "", "  ")
+		if err != nil {
+			return cfg, err
+		}
 		return cfg, writeNew(dir, "config.json", append(data, '\n'))
 	}
 	if err != nil {
@@ -46,7 +55,6 @@ func loadConfig(dir *os.Root) (config, error) {
 	}
 
 	// 配置项拼错时直接提示，避免悄悄用默认磁盘。
-	cfg.Disks = nil
 	dec := json.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
@@ -55,8 +63,8 @@ func loadConfig(dir *os.Root) (config, error) {
 	if dec.Decode(new(any)) != io.EOF {
 		return cfg, fmt.Errorf("config.json 只能包含一台机器的配置")
 	}
-	if cfg.Model == "" || cfg.OpenSBI == "" || cfg.UBoot == "" {
-		return cfg, fmt.Errorf("型号和固件文件名不能为空")
+	if cfg.Model == "" || !filepath.IsLocal(cfg.OpenSBI) || !filepath.IsLocal(cfg.UBoot) {
+		return cfg, fmt.Errorf("型号不能为空，固件必须使用虚拟机目录内的相对路径")
 	}
 	if cfg.Cores < 1 || cfg.ThreadsPerCore < 1 || cfg.Cores > machine.MaxHarts/cfg.ThreadsPerCore {
 		return cfg, fmt.Errorf("cores 和 threads_per_core 必须是正整数，乘积不能超过 %d", machine.MaxHarts)
@@ -67,9 +75,12 @@ func loadConfig(dir *os.Root) (config, error) {
 	if len(cfg.Disks) == 0 || cfg.Disks[0].ReadOnly {
 		return cfg, fmt.Errorf("disks 第一项必须是可写系统盘")
 	}
-	for _, d := range cfg.Disks {
+	for i, d := range cfg.Disks {
 		if !filepath.IsLocal(d.File) {
-			return cfg, fmt.Errorf("磁盘文件 %q 必须使用虚拟机目录内的相对路径", d.File)
+			return cfg, fmt.Errorf("disks[%d].file 必须使用虚拟机目录内的相对路径", i)
+		}
+		if d.SizeGiB < 0 || d.SizeGiB >= 1<<33 {
+			return cfg, fmt.Errorf("disks[%d].size_gib 超出有效范围", i)
 		}
 	}
 	return cfg, nil
@@ -93,7 +104,7 @@ func readSmall(dir *os.Root, name string) ([]byte, error) {
 // 首次使用时复制固件。之后只需带走虚拟机目录，更新模板不影响已有机器。
 func firmware(dir *os.Root, name string) ([]byte, error) {
 	data, err := readSmall(dir, name)
-	if !os.IsNotExist(err) || (name != "fw_dynamic.bin" && name != "u-boot.bin") {
+	if !os.IsNotExist(err) || (name != defaultSBI && name != defaultUBoot) {
 		return data, err
 	}
 	data, err = os.ReadFile(filepath.Join("firmware", name))

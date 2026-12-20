@@ -135,5 +135,5 @@ func store(size int) handler {
 	return func(s *step) error { return s.store(s.src1()+s.i.immS(), size, s.src2()) }
 }
 
-// 各 hart 按顺序访问同一块 RAM，取指时也会核对实际机器码。
+// RAM 和 MMIO 都同步完成，取指会检查物理页版本，没有待提交的写缓冲。
 func fence(s *step) error { return nil }

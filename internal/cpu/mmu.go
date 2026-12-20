@@ -1,11 +1,11 @@
 package cpu
 
+import "github.com/lwy183178053/RISCV_Emulator/internal/memory"
+
 const (
-	pageSize = 4096
+	pageSize = memory.PageSize
 	pageMask = pageSize - 1
 	ppnMask  = (1 << 44) - 1
-	sum      = 1 << 18
-	mxr      = 1 << 19
 
 	pteV = 1 << 0
 	pteR = 1 << 1
@@ -79,14 +79,15 @@ func (s *step) walk(addr uint64, perm byte, priv Privilege) (uint64, error) {
 	if sext(addr, 39) != addr {
 		return 0, pageFault(perm, addr)
 	}
+retry:
 	table := (s.CSR[satp] & ppnMask) << 12
 	for level := 2; level >= 0; level-- {
 		index := (addr >> (12 + 9*level)) & 511
 		ptr := table + index*8
-		if !s.bus.IsRAM(ptr, 8) || !s.allowed(ptr, 8, readPerm, ModeS) {
+		if !s.ram.IsRAM(ptr, 8) || !s.allowed(ptr, 8, readPerm, ModeS) {
 			return 0, fault(accessCode(perm), addr, "无法读取页表")
 		}
-		pte, err := s.bus.Read(ptr, 8)
+		pte, err := s.ram.Read(ptr, 8)
 		if err != nil {
 			return 0, fault(accessCode(perm), addr, err.Error())
 		}
@@ -111,8 +112,15 @@ func (s *step) walk(addr uint64, perm byte, priv Privilege) (uint64, error) {
 			flags |= pteD
 		}
 		if pte&flags != flags {
-			if !s.allowed(ptr, 8, writePerm, ModeS) || s.bus.Write(ptr, 8, pte|flags) != nil {
+			if !s.allowed(ptr, 8, writePerm, ModeS) {
 				return 0, fault(accessCode(perm), addr, "无法更新页表 A/D 位")
+			}
+			// 其他 hart 可能在查表期间换了映射。仅在原页表项未变时设置 A/D。
+			_, ok := s.ram.Atomic(ptr, 8, func(current, _ uint64) (uint64, bool) {
+				return pte | flags, current == pte
+			})
+			if !ok {
+				goto retry
 			}
 		}
 		return table | addr&mask&^pageMask, nil

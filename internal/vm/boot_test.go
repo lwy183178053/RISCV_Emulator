@@ -19,7 +19,8 @@ import (
 // 四个 hart 从只读安装盘引导。到达 GRUB 菜单后进入命令行并关机。
 func TestInstallMenu(t *testing.T) {
 	t.Chdir("../..")
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Minute)
+	// 启用竞态检测时子进程也会受插桩开销影响。
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 	defer cancel()
 	dir := t.TempDir()
 	exe := filepath.Join(dir, "rv.exe")

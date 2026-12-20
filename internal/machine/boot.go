@@ -27,7 +27,7 @@ func (m *Machine) Boot(firmware, uboot []byte) error {
 	// 各 hart 同时从固件入口上电。OpenSBI 选择 hart 0 引导，其余等待 Linux 唤醒。
 	for id := range m.Harts {
 		h := &m.Harts[id]
-		h.Reset(base, &m.Bus)
+		h.Reset(base, &h.port)
 		h.waiting = false
 		h.X[10] = h.HartID             // a0
 		h.X[11] = base + uint64(dtbAt) // a1
