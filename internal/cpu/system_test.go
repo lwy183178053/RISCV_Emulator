@@ -9,6 +9,9 @@ func TestTrapReturn(t *testing.T) {
 	c.CSR[medeleg] = 1 << 8
 	c.CSR[stvec] = r.Base + 128
 	runWord(t, c, r, 0x73) // ECALL 来自 M，不能向下委托
+	if c.CSR[mcycle] != 1 || c.CSR[minstret] != 0 {
+		t.Fatal("进入异常应消耗一个周期，ECALL 不计入完成指令数")
+	}
 	if c.CSR[mepc] != r.Base || c.PC != r.Base+64 || c.CSR[mcause] != 11 || c.CSR[mstatus]&mIE != 0 {
 		t.Fatal("M 陷阱入口错误")
 	}
@@ -95,6 +98,12 @@ func TestCounterWrites(t *testing.T) {
 	if c.X[3] != 42 || c.CSR[minstret] != 43 {
 		t.Fatal("显式写入的计数值不应额外加一")
 	}
+	runWord(t, c, r, 0xb0009073) // csrrw x0, mcycle, x1
+	c.CSR[mtvec], c.CSR[mcountinhibit] = r.Base+64, 1
+	runWord(t, c, r, 0x73)
+	if c.CSR[mcycle] != 42 || c.CSR[minstret] != 44 {
+		t.Fatal("周期计数已暂停，陷阱入口仍应遵守 mcountinhibit")
+	}
 }
 
 func TestInterruptPriority(t *testing.T) {
@@ -107,6 +116,9 @@ func TestInterruptPriority(t *testing.T) {
 	c.SetSignals(true, true, true, true)
 	if _, err := c.Step(); err != nil || c.Priv != ModeM || c.PC != r.Base+64+4*11 || c.CSR[mcause] != interruptBit|11 {
 		t.Fatal("M 级外部中断没有优先处理", err)
+	}
+	if c.CSR[mcycle] != 1 || c.CSR[minstret] != 0 {
+		t.Fatal("中断占一个周期，没有执行被打断的指令")
 	}
 	if c.interrupt(c.EnabledInterrupts()) != nil {
 		t.Fatal("进入 M 模式后应关闭本级中断")

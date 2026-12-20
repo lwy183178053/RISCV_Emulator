@@ -100,7 +100,13 @@ func csr(s *step) error {
 			v = base &^ v
 		}
 		s.writeCSR(addr, v)
-		s.writtenCSR = addr
+		// 显式写计数器的这一条指令不再给它加一。
+		switch addr {
+		case mcycle:
+			s.inhibit |= 1
+		case minstret:
+			s.inhibit |= 4
+		}
 	}
 	return s.putX(old)
 }

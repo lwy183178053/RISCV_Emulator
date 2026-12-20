@@ -14,15 +14,15 @@ type Bus interface {
 	Time() uint64
 }
 
-// raw 保留故障时写入 tval 的原始编码，i 是展开压缩指令后的执行编码。
+// raw 是取到的原始字节，压缩指令只占低 16 位。i 是展开后用于执行的编码。
 type step struct {
 	*CPU
-	bus        Bus
-	ram        *memory.RAM
-	raw, i     instruction
-	next       uint64 // 默认顺序前进，分支、跳转和特权返回可改写
-	idle       bool   // WFI 暂停当前 hart，其他 hart 仍可运行
-	writtenCSR uint32 // 显式写计数器时，本条指令不再自动加一
+	bus     Bus
+	ram     *memory.RAM
+	raw, i  instruction
+	next    uint64 // 默认顺序前进，分支、跳转和特权返回可改写
+	idle    bool   // WFI 暂停当前 hart，其他 hart 仍可运行
+	inhibit uint64 // 记录指令执行前的计数开关，写 CSR 时可暂停本次自增
 }
 
 func (s *step) src1() uint64 { return s.X[s.i.rs1()] }
@@ -40,19 +40,23 @@ type codePage struct {
 	memory.CodePage
 }
 
-func (s *step) mapCode(page, tag uint64) {
-	s.code.tag = 0
-	pa, err := s.resolve(page, pageSize, executePerm)
-	if err != nil {
-		return
+// 换页或代码发生变化时重新检查取指权限。PMP 可能只允许访问页内的一部分。
+func (s *step) fetch(tag, offset uint64) (instruction, error) {
+	if offset&1 != 0 {
+		return 0, fault(0, s.PC, "取指地址未对齐")
 	}
-	if data, ok := s.ram.Code(pa, &s.codeCache); ok {
-		s.code = codePage{tag, data}
+	if offset <= pageSize-4 {
+		s.code.tag = 0
+		pa, err := s.resolve(s.PC&^pageMask, pageSize, executePerm)
+		if err == nil {
+			if code, ok := s.ram.Code(pa, &s.codeCache); ok {
+				s.code = codePage{tag, code}
+				return instruction(binary.LittleEndian.Uint32(code.Data[offset:])), nil
+			}
+		}
 	}
-}
 
-// 页末或 PMP 只覆盖部分页面时，按半字取指，压缩指令不需要访问后一页。
-func (s *step) fetchHalfwords() (instruction, error) {
+	// 页末或整页权限不足时按半字读取。压缩指令不访问后一页。
 	low, err := s.read(s.PC, 2, executePerm)
 	if err != nil || low&3 != 3 || low&31 == 31 {
 		return instruction(low), err
@@ -61,73 +65,58 @@ func (s *step) fetchHalfwords() (instruction, error) {
 	return instruction(low | high<<16), err
 }
 
-func (s *step) execute() error {
-	if s.PC&1 != 0 {
-		return fault(0, s.PC, "取指地址未对齐")
+func (c *CPU) trap(err error) error {
+	if ex, ok := err.(*Exception); ok && c.takeTrap(ex) {
+		return nil
 	}
-	page, offset := s.PC&^pageMask, s.PC&pageMask
-	tag := page | uint64(s.Priv)<<1 | 1 // 相同虚拟页在不同特权级的执行权限不同
-	if s.code.tag != tag || s.code.Changed(s.ram) {
-		s.mapCode(page, tag)
-	}
-	var bits instruction
-	if s.code.tag == tag && offset <= pageSize-4 {
-		bits = instruction(binary.LittleEndian.Uint32(s.code.Data[offset:]))
-	} else {
-		var err error
-		bits, err = s.fetchHalfwords()
-		if err != nil {
-			return err
-		}
-	}
-	var d *decoded
-	s.raw = bits & 0xffff
-	if bits&3 != 3 {
-		s.next = s.PC + 2
-		d = &compressedTable[s.raw]
-	} else {
-		if bits&31 == 31 {
-			return s.illegal()
-		}
-		s.raw = bits
-		s.next = s.PC + 4
-		// 32 位指令按 PC 缓存。地址可能换页或被改写，每次都核对机器码。
-		d = &s.decoded[(s.PC>>1)%uint64(len(s.decoded))]
-		if d.i != bits {
-			*d = decoded{bits, decode(bits)}
-		}
-	}
-	if d.run == nil {
-		return s.illegal()
-	}
-	s.i = d.i
-	return d.run(s)
+	return err
 }
 
 // Step 优先响应中断，否则尝试执行一条指令。进入陷阱的这一步不增加 minstret。
-func (c *CPU) Step() (idle bool, err error) {
+func (c *CPU) Step() (bool, error) {
 	if pending := c.EnabledInterrupts(); pending != 0 {
 		if irq := c.interrupt(pending); irq != nil {
-			if !c.takeTrap(irq) {
-				return false, irq
-			}
-			return false, nil
+			return false, c.trap(irq)
 		}
 	}
+
 	s := &c.scratch
-	s.idle, s.writtenCSR = false, 0
-	inhibit := c.CSR[mcountinhibit]
-	if err := s.execute(); err != nil {
-		if ex, ok := err.(*Exception); ok && c.takeTrap(ex) {
-			return false, nil
+	pc := c.PC
+	tag := pc&^pageMask | uint64(c.Priv)<<1 | 1 // 同一虚拟页在不同特权级的取指权限可能不同。
+	offset := pc & pageMask
+	var bits instruction
+	if c.code.tag == tag && offset&1 == 0 && offset <= pageSize-4 && !c.code.Changed(s.ram) {
+		bits = instruction(binary.LittleEndian.Uint32(c.code.Data[offset:]))
+	} else {
+		var err error
+		bits, err = s.fetch(tag, offset)
+		if err != nil {
+			return false, c.trap(err)
 		}
-		return false, err
+	}
+
+	var d *decoded
+	if bits&3 != 3 {
+		d = &compressedTable[bits&0xffff]
+		s.next = pc + 2
+	} else {
+		// 同一 PC 可能换页或被改写，命中缓存仍要核对机器码。
+		d = &c.decoded[(pc>>1)%uint64(len(c.decoded))]
+		if d.i != bits {
+			*d = decoded{bits, decode(bits)}
+		}
+		s.next = pc + 4
+	}
+	s.raw, s.i = bits, d.i
+	s.idle, s.inhibit = false, c.CSR[mcountinhibit]
+	if err := d.run(s); err != nil {
+		return false, c.trap(err)
 	}
 	c.PC = s.next
-	if inhibit&1 == 0 && s.writtenCSR != mcycle {
+	if s.inhibit&1 == 0 {
 		c.CSR[mcycle]++
 	}
-	if inhibit&4 == 0 && s.writtenCSR != minstret {
+	if s.inhibit&4 == 0 {
 		c.CSR[minstret]++
 	}
 	return s.idle, nil

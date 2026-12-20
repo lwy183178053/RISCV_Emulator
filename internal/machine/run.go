@@ -21,8 +21,9 @@ func (m *Machine) Run(quantum int) (uint64, error) {
 		if !h.waiting {
 			active++
 			runnable = id
-		} else {
-			// 其他 hart 运行时，不能跳过等待中的 hart 的定时器。
+		}
+		// 就绪的 hart 也可能在本轮中途执行 WFI。其他 hart 最多走到它的定时器到期。
+		if len(m.Harts) > 1 {
 			quantum = int(m.untilTimer(id, uint64(quantum)))
 		}
 	}
@@ -110,8 +111,9 @@ func (m *Machine) untilTimer(id int, ticks uint64) uint64 {
 	if now != 0 {
 		ticks = min(ticks, -now)
 	}
-	if m.RTC.armed {
-		ticks = min(ticks, m.RTC.alarm-m.RTC.now(now))
+	// 已经到点的闹钟由 signals 立即处理，不能把本轮步数压到零。
+	if t := m.RTC.now(now); m.RTC.armed && m.RTC.alarm > t {
+		ticks = min(ticks, m.RTC.alarm-t)
 	}
 	return ticks
 }

@@ -56,7 +56,7 @@ go run -C router .
 
 ## 阅读与验证
 
-[开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [磁盘引导与总线](doc/Ubuntu启动.md)
+[开发计划与代码索引](doc/开发计划.md) · [指令编码与手册](doc/工具链与指令速查.md) · [磁盘引导与总线](doc/Ubuntu启动.md) · [启动与计算耗时实测](doc/Ubuntu启动.md#整数指令执行优化)
 
 `go test ./...`、`go vet ./...` 和 `go test -C router ./...` 无需镜像。`go test -tags integration -count=1 -v ./internal/vm` 使用真实固件和安装盘，在临时目录中验证能否进入 GRUB 菜单。
 

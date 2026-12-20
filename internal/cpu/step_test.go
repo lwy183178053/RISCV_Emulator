@@ -64,8 +64,12 @@ func TestInstructionPage(t *testing.T) {
 	if c.X[1] != 2 || c.PC != ram.Base+2 {
 		t.Fatal("代码改写后应重新译码")
 	}
-	c.writeCSR(pmpcfg0, 0x1b) // 去掉执行权限，原来的可执行页必须失效。
+	// 非法压缩指令后面还有一个半字，不能一起写进 tval。
+	ram.Write(c.PC, 4, 0x12340000)
 	_, err := c.Step()
+	requireFault(t, err, 2, 0)
+	c.writeCSR(pmpcfg0, 0x1b) // 去掉执行权限，原来的可执行页必须失效。
+	_, err = c.Step()
 	requireFault(t, err, 1, c.PC)
 }
 

@@ -3,19 +3,19 @@ package cpu
 import "math/bits"
 
 var mulOps = []operation{
-	{0xFE00707F, 0x02000033, register(mul)},    // MUL
-	{0xFE00707F, 0x02001033, register(mulh)},   // MULH
-	{0xFE00707F, 0x02002033, register(mulhsu)}, // MULHSU
-	{0xFE00707F, 0x02003033, register(mulhu)},  // MULHU
-	{0xFE00707F, 0x02004033, register(div)},    // DIV
-	{0xFE00707F, 0x02005033, register(divu)},   // DIVU
-	{0xFE00707F, 0x02006033, register(rem)},    // REM
-	{0xFE00707F, 0x02007033, register(remu)},   // REMU
-	{0xFE00707F, 0x0200003B, register(mulw)},   // MULW
-	{0xFE00707F, 0x0200403B, register(divw)},   // DIVW
-	{0xFE00707F, 0x0200503B, register(divuw)},  // DIVUW
-	{0xFE00707F, 0x0200603B, register(remw)},   // REMW
-	{0xFE00707F, 0x0200703B, register(remuw)},  // REMUW
+	{0xFE00707F, 0x02000033, func(s *step) error { return s.putX(mul(s.src1(), s.src2())) }},    // MUL
+	{0xFE00707F, 0x02001033, func(s *step) error { return s.putX(mulh(s.src1(), s.src2())) }},   // MULH
+	{0xFE00707F, 0x02002033, func(s *step) error { return s.putX(mulhsu(s.src1(), s.src2())) }}, // MULHSU
+	{0xFE00707F, 0x02003033, func(s *step) error { return s.putX(mulhu(s.src1(), s.src2())) }},  // MULHU
+	{0xFE00707F, 0x02004033, func(s *step) error { return s.putX(div(s.src1(), s.src2())) }},    // DIV
+	{0xFE00707F, 0x02005033, func(s *step) error { return s.putX(divu(s.src1(), s.src2())) }},   // DIVU
+	{0xFE00707F, 0x02006033, func(s *step) error { return s.putX(rem(s.src1(), s.src2())) }},    // REM
+	{0xFE00707F, 0x02007033, func(s *step) error { return s.putX(remu(s.src1(), s.src2())) }},   // REMU
+	{0xFE00707F, 0x0200003B, func(s *step) error { return s.putX(mulw(s.src1(), s.src2())) }},   // MULW
+	{0xFE00707F, 0x0200403B, func(s *step) error { return s.putX(divw(s.src1(), s.src2())) }},   // DIVW
+	{0xFE00707F, 0x0200503B, func(s *step) error { return s.putX(divuw(s.src1(), s.src2())) }},  // DIVUW
+	{0xFE00707F, 0x0200603B, func(s *step) error { return s.putX(remw(s.src1(), s.src2())) }},   // REMW
+	{0xFE00707F, 0x0200703B, func(s *step) error { return s.putX(remuw(s.src1(), s.src2())) }},  // REMUW
 }
 
 func mul(a, b uint64) uint64   { return a * b }

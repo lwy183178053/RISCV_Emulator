@@ -26,7 +26,7 @@ var atomicOps = []operation{
 	{0xF800707F, 0xE000302F, amo(8, maxuOp)}, // AMOMAXU.D
 }
 
-// LR 记录物理地址与写入版本，SC 在同一把锁内检查版本并尝试写回。
+// LR 记录物理地址、宽度和写入版本。SC 原子地核对这三项并尝试写回。
 type reservation struct {
 	addr    uint64
 	size    int
@@ -79,7 +79,7 @@ func sc(size int) handler {
 	}
 }
 
-func amo(size int, fn binaryOp) handler {
+func amo(size int, fn func(uint64, uint64) uint64) handler {
 	return func(s *step) error {
 		addr, err := s.atomicAddress(size, readPerm|writePerm)
 		if err != nil {
@@ -93,6 +93,10 @@ func amo(size int, fn binaryOp) handler {
 	}
 }
 
+func add(a, b uint64) uint64    { return a + b }
+func xor(a, b uint64) uint64    { return a ^ b }
+func or(a, b uint64) uint64     { return a | b }
+func and(a, b uint64) uint64    { return a & b }
 func swapOp(a, b uint64) uint64 { return b }
 func minOp(a, b uint64) uint64  { return uint64(min(int64(a), int64(b))) }
 func maxOp(a, b uint64) uint64  { return uint64(max(int64(a), int64(b))) }

@@ -12,9 +12,16 @@ func (e *Exception) Error() string {
 	return fmt.Sprintf("%s (cause=%d, tval=%#x)", e.Reason, e.Code, e.Value)
 }
 func fault(code, value uint64, reason string) error { return &Exception{code, value, reason} }
-func (s *step) illegal() error                      { return fault(2, uint64(s.raw), "非法指令或权限不足") }
 func ecall(s *step) error                           { return fault(8+uint64(s.Priv), 0, "ECALL") }
 func ebreak(s *step) error                          { return fault(3, s.PC, "EBREAK") }
+
+func (s *step) illegal() error {
+	raw := s.raw
+	if raw&3 != 3 || raw&31 == 31 {
+		raw &= 0xffff // 压缩指令或不支持的长编码只报告第一个半字。
+	}
+	return fault(2, uint64(raw), "非法指令或权限不足")
+}
 
 // 保存原权限和中断使能位，交给 MRET 或 SRET 恢复。入口为零时将错误返回给调用方。
 func (c *CPU) takeTrap(e *Exception) bool {
@@ -32,6 +39,10 @@ func (c *CPU) takeTrap(e *Exception) bool {
 	base := vector &^ 3
 	if base == 0 {
 		return false
+	}
+	// 本机把陷阱入口也算作一个周期，但这一步没有指令完成。
+	if c.CSR[mcountinhibit]&1 == 0 {
+		c.CSR[mcycle]++
 	}
 	if e.Code&interruptBit != 0 && vector&3 == 1 {
 		base += code * 4

@@ -50,7 +50,7 @@ func (r *RAM) Read(addr uint64, size int) (uint64, error) {
 	if data == nil {
 		return 0, fmt.Errorf("无效的 RAM 读取，地址 0x%X，长度 %d 字节", addr, size)
 	}
-	if r.shared != nil && !r.exclusive {
+	if r.parallel() {
 		return r.shared.read(addr-r.Base, data), nil
 	}
 	return load(data), nil
@@ -75,7 +75,7 @@ func (r *RAM) Write(addr uint64, size int, value uint64) error {
 	if data == nil {
 		return fmt.Errorf("无效的 RAM 写入，地址 0x%X，长度 %d 字节", addr, size)
 	}
-	if r.shared != nil && !r.exclusive {
+	if r.parallel() {
 		r.shared.write(addr-r.Base, data, value)
 		return nil
 	}

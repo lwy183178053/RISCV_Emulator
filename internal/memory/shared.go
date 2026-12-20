@@ -28,12 +28,14 @@ func New(base uint64, size int, shared bool) RAM {
 	return r
 }
 
-// 仅调度器确认其他 hart 都在 WFI 时使用。普通访存可省锁，写入仍会更新页版本。
+// 调度器确认只有一个 hart 在执行时，访存和 DMA 可省锁，写入仍会更新页版本。
 func (r *RAM) RunAlone(run func()) {
 	r.exclusive = true
 	defer func() { r.exclusive = false }()
 	run()
 }
+
+func (r *RAM) parallel() bool { return r.shared != nil && !r.exclusive }
 
 func (s *sharedRAM) group(page uint64) *pageGroup {
 	return &s[page%uint64(len(s))]
@@ -43,7 +45,7 @@ func (s *sharedRAM) version(page uint64) *atomic.Uint64 {
 	return &s.group(page).versions[page/uint64(len(s))]
 }
 
-// 版本 0 表示还没有取指副本或原子操作引用过这一页。首次使用时在锁内开始计数。
+// 版本 0 表示还没有取指副本或原子操作引用过这一页。持锁或独占 RAM 时才可初始化。
 func observe(v *atomic.Uint64) uint64 {
 	if n := v.Load(); n != 0 {
 		return n
@@ -89,16 +91,18 @@ func (s *sharedRAM) write(offset uint64, data []byte, value uint64) {
 	mu.Unlock()
 }
 
-// Atomic 用于已检查地址和对齐的 AMO、LR/SC 和页表更新。读、判断和写回共用一次加锁。
+// Atomic 用于已检查地址和对齐的 AMO、LR/SC 和页表更新。并行时，读、判断和写回共用一把锁。
 func (r *RAM) Atomic(addr uint64, size int, update func(value, version uint64) (uint64, bool)) (uint64, bool) {
 	offset := addr - r.Base
 	page := offset / PageSize
 	data := r.Data[offset : offset+uint64(size)]
 	var version uint64
 	if r.shared != nil {
-		mu := &r.shared.group(page).mu
-		mu.Lock()
-		defer mu.Unlock()
+		if !r.exclusive {
+			mu := &r.shared.group(page).mu
+			mu.Lock()
+			defer mu.Unlock()
+		}
 		version = observe(r.shared.version(page))
 	} else {
 		version = r.writes
@@ -130,7 +134,7 @@ func (p *CodePage) Changed(r *RAM) bool {
 		return p.version.Load() != p.seen
 	}
 	// 独占时引用的是 RAM 原文。重新并行后必须先换成自己的副本。
-	return r.shared != nil && !r.exclusive
+	return r.parallel()
 }
 
 func (r *RAM) Code(addr uint64, cache *CodeCache) (CodePage, bool) {
@@ -138,7 +142,7 @@ func (r *RAM) Code(addr uint64, cache *CodeCache) (CodePage, bool) {
 	if data == nil {
 		return CodePage{}, false
 	}
-	if r.shared == nil || r.exclusive {
+	if !r.parallel() {
 		return CodePage{Data: (*[PageSize]byte)(data)}, true
 	}
 	page := (addr - r.Base) / PageSize
@@ -156,9 +160,9 @@ func (r *RAM) Code(addr uint64, cache *CodeCache) (CodePage, bool) {
 	return slot.CodePage, true
 }
 
-// 一条 DMA 链可能跨任意多页。按固定顺序独占所有组，设备可直接使用原始字节切片。
+// 一条 DMA 链可能跨任意多页。并行时按固定顺序锁住所有组，设备可直接访问 RAM。
 func (r *RAM) LockDMA() {
-	if r.shared != nil {
+	if r.parallel() {
 		for i := range r.shared {
 			r.shared[i].mu.Lock()
 		}
@@ -166,7 +170,7 @@ func (r *RAM) LockDMA() {
 }
 
 func (r *RAM) UnlockDMA() {
-	if r.shared != nil {
+	if r.parallel() {
 		for i := range r.shared {
 			r.shared[i].mu.Unlock()
 		}

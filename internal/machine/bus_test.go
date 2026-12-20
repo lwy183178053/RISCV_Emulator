@@ -95,15 +95,19 @@ func TestHartWake(t *testing.T) {
 	if _, err := m.Run(1); err != nil || !m.Harts[0].waiting || m.Harts[1].X[1] != 1 {
 		t.Fatal("软件中断唤醒目标错误", err)
 	}
-	// hart 1 保持忙碌。hart 0 的定时器到期时应结束这一轮，不能让它再等 1024 步。
+	// hart 1 一直忙等。两次分别覆盖 hart 0 已在休眠和刚执行 WFI 的情况。
 	m.Write(m.RAM.Base+8, 4, 0x0000006f) // jal x0, 0
-	m.Harts[0].CSR[0x304] = 1 << 7
-	m.CLINT.MTimeCmp[0] = 5
-	if _, err := m.Run(1024); err != nil || m.CLINT.MTime != 5 {
-		t.Fatal("跳过了休眠 hart 的定时器", m.CLINT.MTime, err)
-	}
-	if _, err := m.Run(1); err != nil || m.Harts[0].X[1] != 1 {
-		t.Fatal("定时器未唤醒 hart 0", err)
+	h := &m.Harts[0]
+	h.CSR[0x304] = 1 << 7
+	for i, deadline := range []uint64{5, 12} {
+		m.CLINT.MTimeCmp[0] = deadline
+		if _, err := m.Run(1024); err != nil || m.CLINT.MTime != deadline {
+			t.Fatalf("跳过了 hart 0 的定时器，mtime=%d，期望 %d %v", m.CLINT.MTime, deadline, err)
+		}
+		if _, err := m.Run(1); err != nil || h.X[1] != uint64(i+1) {
+			t.Fatal("定时器未唤醒 hart 0", err)
+		}
+		h.PC = m.RAM.Base // 下一轮从 WFI 开始
 	}
 }
 

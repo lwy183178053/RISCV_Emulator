@@ -59,5 +59,5 @@ func decode(i instruction) handler {
 			return op.execute
 		}
 	}
-	return nil
+	return (*step).illegal
 }
