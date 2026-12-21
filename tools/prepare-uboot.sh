@@ -2,6 +2,10 @@
 # 在 Ubuntu 或 WSL 里运行一次。只准备固件和安装介质，不接触系统盘。
 set -euo pipefail
 cd "$(dirname "$0")/.."
+if (( $# > 1 )) || [[ -n "${1:-}" && "$1" != --firmware-only ]]; then
+    echo "用法：bash tools/prepare-uboot.sh [--firmware-only]" >&2
+    exit 2
+fi
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
@@ -33,6 +37,14 @@ if [[ ! -f firmware/u-boot.bin ]]; then
     dpkg-deb -x "$work/u-boot.deb" "$work"
     mv -n "$work/usr/lib/u-boot/qemu-riscv64_smode/u-boot.bin" firmware/
 fi
+sha256sum -c <<EOF
+c53d58aa9ab17f95fa1af159f0bf05fad5c5622ebc0f1084463435fa6e5752b6  firmware/fw_dynamic.bin
+a1a4a1da90a289f590cf87afd8d52d694f0c617bb79d1a2b86c06a7815d882d1  firmware/u-boot.bin
+EOF
+if [[ ${1:-} == --firmware-only ]]; then
+    exit 0
+fi
+
 if [[ ! -f "images/$media" ]]; then
     download images "$image" https://cdimage.ubuntu.com/releases/jammy/release
     gzip -dc "images/$image" > "$work/$media"
@@ -40,8 +52,6 @@ if [[ ! -f "images/$media" ]]; then
 fi
 
 sha256sum -c <<EOF
-c53d58aa9ab17f95fa1af159f0bf05fad5c5622ebc0f1084463435fa6e5752b6  firmware/fw_dynamic.bin
-a1a4a1da90a289f590cf87afd8d52d694f0c617bb79d1a2b86c06a7815d882d1  firmware/u-boot.bin
 8b22f6e0f589ee1d667aa57c0dc661bf6e6e27b417b1d42dc4bb048d673189e5  images/$media
 EOF
 echo "准备完成。新机器可用 go run . -autoinstall vms/lab 自动安装。"

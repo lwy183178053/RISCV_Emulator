@@ -16,7 +16,7 @@
 | F、D | [单、双精度](../internal/cpu/rv64fd.go)支持 5 种舍入模式、NaN 装箱和异常标志。ACT 的 F 组 82 个、D 组 114 个通过。 |
 | C | [压缩指令](../internal/cpu/rv64c.go)展开后复用原指令逻辑，陷阱保留原始编码。ACT 的 Zca、Zcd 组通过。 |
 | Zicsr | [CSR](../internal/cpu/csr.go)检查访问特权、只读属性、置位与清位。ACT 6 个程序通过。 |
-| Zicntr | `cycle`、`time`、`instret` 及两级访问控制。[计数测试](../internal/cpu/privileged_test.go)覆盖计数暂停、写回和禁止访问。 |
+| Zicntr | `cycle`、`time`、`instret` 及两级访问控制。[计数测试](../internal/cpu/step_test.go)覆盖计数暂停、写回和禁止访问。 |
 | Ziccif | [取指](../internal/cpu/step.go)保证自然对齐的 16、32 位读取完整。并行时读带版本的整页副本，局部 PMP 权限下也一次读取对齐指令。见 [TestAtomicInstructionFetch](../internal/cpu/step_test.go)。 |
 | Ziccrse | [同页干扰测试](../internal/machine/machine_test.go)在 1、2 hart 下各做 100 次 LR、相距 256 字节写入、SC，每次成功。竞争同一地址时只有一个 hart 写回成功。 |
 | Ziccamoa | 主内存支持交换、加、位运算和有符号、无符号极值操作。[四 hart 并发加法](../internal/machine/machine_test.go)验证不丢更新。 |
@@ -37,7 +37,7 @@
 | Svade | 缺 A 时取指、读、写分别报 12、13、15，写入缺 D 时也报 15。页表项保持原值。ACT 的 S、U 两个程序和 [TestSvade](../internal/cpu/privileged_test.go)通过。 |
 | Ssccptr | 模拟 MMU 从主内存读取 8 字节页表项，检查 [PMP](../internal/cpu/pmp.go)。ACT 的 SvPMP 组覆盖页表读取权限。 |
 | Sstvecd | `stvec` 可直接指向任意有效的四字节对齐虚拟地址。[零地址测试](../internal/cpu/privileged_test.go)实际执行了映射在零地址的处理程序。 |
-| Sstvala | [异常值测试](../internal/cpu/privileged_test.go)检查故障虚拟地址、跨页取指后半字、16 位非法指令及最长 32 位的原始指令位。支持 EBREAK 和 C.EBREAK，未实现独立的硬件调试触发器。 |
+| Sstvala | [异常值测试](../internal/cpu/privileged_test.go)检查故障虚拟地址、跨页取指后半字、16 位非法指令及最长 32 位的原始指令位。支持 EBREAK、C.EBREAK 和[地址断点](../internal/cpu/trigger.go)。 |
 
 在 [config.json](Ubuntu启动.md#虚拟机目录与配置) 中省略 `svade` 或设置为 `true` 即使用上述行为。显式设为 `false` 时，全部 hart 改用硬件自动更新 A/D，设备树不再声明 Svade。此配置不满足 RVA20S64 的 Svade 要求。
 
@@ -46,7 +46,7 @@
 | 项目 | 结果 |
 | --- | --- |
 | Ssu64xl | 支持，`sstatus.UXL` 固定为 2，用户态使用 64 位。 |
-| Zihpm | 未实现可编程硬件性能计数器。三个基础计数器由 Zicntr 提供。 |
+| Zihpm | 有 29 个[可编程计数器](../internal/cpu/counter.go)，可按特权级过滤周期或退休指令事件。 |
 | Sv48 | 未实现。写入不支持的 `satp.MODE` 保持原值。 |
 | 未实现的操作码 | 按规范建议触发非法指令异常。标准定义的提示指令按其语义处理。 |
 
@@ -54,7 +54,7 @@
 
 1. [RISC-V 架构测试 4.1.0](https://github.com/riscv/riscv-arch-test/releases/tag/4.1.0) 使用 GCC 16.1.0 和 [Sail 0.13.1](https://github.com/riscv/sail-riscv) 生成自检程序。单 hart、2 GiB RAM、16 个 PMP 条目，每个 ELF 用独立的机器状态运行，同时检查串口通过标记和 `tohost=1`。非特权目录 352/352，特权目录 128/128。数字表示程序数。
 2. 其中 478 个使用特权架构 1.11 的测试配置。工具的 UDB 0.1.16 要求命名的 Svade 扩展搭配较新特权版本，因此另外 2 个 Svade 程序单独用 1.12 的参考配置生成。两批都使用同一个模拟器，未修改测试汇编或预期结果。
-3. [riscv-tests](https://github.com/riscv-software-src/riscv-tests/tree/d11abcf43810c3f3abcb3e033d4b7de165cd07e7) 另测了 U 级 222/222、S 级 7/7 和 M 级 16/17。唯一失败的 `rv64mi-p-breakpoint` 使用机器态调试触发器 `tselect`，超出 RVA20 要求，保留该失败记录。
+3. [riscv-tests](https://github.com/riscv-software-src/riscv-tests/tree/d11abcf43810c3f3abcb3e033d4b7de165cd07e7) 另测了 U 级 222/222、S 级 7/7 和 M 级 17/17。原来失败的 `rv64mi-p-breakpoint` 会读写 `tselect`、`tdata1`、`tdata2`。加入两个精确地址触发器后，执行、读取、写入和原子操作断点均通过。未实现外部调试器、JTAG 或 Debug Mode。
 4. 用 [Berkeley SoftFloat 的 RISC-V 参考实现](https://github.com/ucb-bar/berkeley-softfloat-3/tree/c7108fe3ed4138751b141840b1cc359af0f1d445)对照 2700 万组常规样本和 1800 万组边界样本，结果位和异常标志均匹配。覆盖两种精度、五种舍入模式、加减乘除、融合乘加、平方根、格式转换和比较。边界样本包括乘加相消、舍入中点、上下溢和整数转换极值。
 5. 在四 hart Ubuntu 22.04.5 上用 [Linux 的 riscv_flush_icache 系统调用](https://github.com/torvalds/linux/blob/v6.8/arch/riscv/kernel/sys_riscv.c)同步两次代码改写，确认两次执行得到不同的新值。再由两个进程共享一页内存，分别用 LR/SC 累加和相隔 256 字节的普通写入，两个计数均达到 65,536。
 
@@ -66,4 +66,4 @@ go test -race -shuffle=on -cpu=1,2,4,8 ./...
 go test -tags integration -timeout=10m ./internal/vm
 ```
 
-日常测试无需安装系统。保留了本机开发缓存时，在项目根目录运行 `python codex/rva20/runner.py` 即可编译当前模拟器的测试入口，直接执行 480 个预生成的 ELF。更改被测硬件能力时才需重新生成相应的参考结果。`codex/` 中的测试工具、参考库和缓存不进入 Git 或模拟器启动路径。
+日常测试无需安装系统。用项目内的 [ELF 测试入口](../internal/machine/arch_test.go)也已分别在解释器和 JIT 下复测 ACT 480/480、riscv-tests 246/246。可用[架构回归命令](RVA23.md#复测方法)指定自己的测试目录。测试镜像、生成工具和工作缓存不进入模拟器启动流程。

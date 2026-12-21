@@ -8,6 +8,8 @@
 /images/*.raw
 /images/*.img.gz
 /images/*.img.xz
+/images/*.tar.xz
+/images/*.zip
 /images/*.iso
 /images/*.part
 /images/*.chunk

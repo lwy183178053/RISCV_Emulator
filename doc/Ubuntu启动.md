@@ -16,7 +16,7 @@
                     systemd → 串口登录
 ```
 
-进入 GRUB 后按 Enter 可立即启动选中项。出现 `login:` 后用安装时创建的用户登录，输入密码时没有回显。通过 `-autoinstall` 安装的机器见[登录与 SSH](#登录与-ssh)。用下面的命令确认内核、系统、磁盘和启动参数。
+进入 GRUB 后按 Enter 可立即启动选中项。出现 `login:` 后用安装时创建的用户登录，输入密码时没有回显。通过 `-autoinstall` 安装的机器见[登录与 SSH](#登录与-ssh)。要给已有系统安装图形界面，见 [Ubuntu 桌面](Ubuntu桌面.md)。用下面的命令确认内核、系统、磁盘和启动参数。
 
 ```sh
 uname -r
@@ -35,12 +35,13 @@ cat /proc/1/comm
 
 ## 虚拟机目录与配置
 
-命令格式是 `go run . [-autoinstall] [虚拟机目录 [安装镜像]]`。开关写在目录前面。命令行的安装镜像路径相对于当前工作目录，配置里的文件路径相对于虚拟机目录。路径中有空格时用双引号括起来。
+命令格式是 `go run . [-jit] [-autoinstall] [虚拟机目录 [安装镜像]]`。开关写在目录前面。命令行的安装镜像路径相对于当前工作目录，配置里的文件路径相对于虚拟机目录。路径中有空格时用双引号括起来。
 
 | 操作 | 命令 |
 | --- | --- |
 | 启动默认机器 | `go run .` |
 | 启动指定机器 | `go run . vms/ubuntu` |
+| 本次启用 JIT | `go run . -jit vms/ubuntu` |
 | 自动安装，使用默认镜像 | `go run . -autoinstall vms/lab` |
 | 自动安装，指定镜像路径 | `go run . -autoinstall=true vms/lab2 images/jammy-live-server-riscv64.raw` |
 | 手动安装 | `go run . vms/manual images/jammy-live-server-riscv64.raw` |
@@ -54,6 +55,7 @@ cat /proc/1/comm
   "cores": 1,
   "threads_per_core": 1,
   "svade": true,
+  "jit": false,
   "memory_mib": 4096,
   "opensbi": "fw_dynamic.bin",
   "uboot": "u-boot.bin",
@@ -65,11 +67,13 @@ cat /proc/1/comm
 ```
 
 - `model` 是固件从设备树里看到的机器型号。UART、CLINT、PLIC、RTC 和电源控制器属于主板。
-- `cores` 指定核心数，`threads_per_core` 指定每核硬件线程数。两项默认为 1，必须是正整数，乘积最多为 32。
+- `cores` 指定核心数，`threads_per_core` 指定每核硬件线程数。两项默认为 1，必须是正整数，乘积最多为 64。实际在线数量还受[客机内核](#核心与硬件线程)限制。
+- `jit` 默认关闭，使用解释器。Windows 和 Linux 的 amd64 宿主机可设为 `true` 启用即时编译。命令行的 `-jit` 或 `-jit=false` 只覆盖本次启动。
+- `display` 和 `sound` 分别配置[图形与声音](图形与声音.md)，省略时沿用串口控制台。要使用图形登录界面，还需在 Ubuntu 中[安装桌面环境](Ubuntu桌面.md)。
 - `svade` 决定页表的访问位 A 和脏位 D 由谁更新。默认和缺省均为 `true`，遇到缺失的标志时触发缺页异常，由 Linux 处理。设为 `false` 可恢复硬件自动更新，设备树也会去掉 Svade 声明。后一种配置不满足 [RVA20S64 的 Svade 要求](RVA20.md)。
 - `memory_mib` 是 RAM 容量，以 MiB 为单位。配置允许 64 到 65536，Ubuntu 安装建议使用默认的 4096。多台同时运行时要考虑宿主机可用内存。
 - `opensbi` 和 `uboot` 指向目录内的固件。默认文件首次从项目 `firmware/` 复制，之后优先使用该机自己的副本。
-- `network` 接入一张 VirtIO 有线网卡。新建时自动生成独立 MAC。只写 `mac` 时默认连接宿主机的 `127.0.0.1:26050`。省略整个 `network` 或设为 `null` 就不安装网卡。详见[虚拟网络](虚拟网络.md)。
+- `network` 接入一张 VirtIO 有线网卡。新建时自动生成独立 MAC。只写 `mac` 时默认连接宿主机的 `127.0.0.1:26050`。省略整个 `network` 或设为 `null` 会移除连接路由器的网卡。`isolated_nics` 为其他系统提供无外部连接的独立接口，Ubuntu 无需设置。详见[虚拟网络](虚拟网络.md)。
 - `disks` 按顺序接入 VirtIO 磁盘。第一项是可写系统盘。安装时创建它，平时只打开已有文件。`size_gib` 只在创建时使用，改数字不会缩放已有硬盘或分区。
 - 再加一项 `{"file":"data.img","size_gib":4}` 可接入第二块盘。文件不存在时会新建空白盘，需在客机内分区和格式化。已有镜像只需填 `file`，要只读挂载则加 `"read_only":true`。
 
@@ -77,7 +81,7 @@ cat /proc/1/comm
 
 ### 核心与硬件线程
 
-一个 hart 是一条独立的指令执行流。每个 hart 都有自己的 PC、整数和浮点寄存器、特权状态、TLB、定时器比较值和中断入口。所有 hart 共用同一块 RAM、时钟和外设。
+一个 hart 是一条独立的指令执行流。每个 hart 都有自己的 PC、整数、浮点和向量寄存器、特权状态、TLB、定时器比较值和中断入口。所有 hart 共用同一块 RAM、时钟和外设。
 
 | cores | threads_per_core | Linux 可调度的逻辑 CPU | 核心分组 |
 | --- | --- | --- | --- |
@@ -92,11 +96,16 @@ cat /proc/1/comm
 
 某个 hart 执行 `WFI` 后会暂停。如果它允许接收的中断已经挂起，调度器会在下一轮开始时唤醒它。例如，其他 hart 可以通过 CLINT 向它发送软件中断。
 
-多 hart 机器每轮开始时会检查所有 hart 已设置的定时器。假如 hart 0 的定时器还剩 7 步就到期，即使它在第一步执行了 `WFI`，hart 1 这一轮也最多执行 7 步。这样调度器就能在定时器到期时检查是否需要唤醒 hart 0。
+多 hart 机器每轮开始时会检查所有 hart 已设置的定时器。假如 hart 0 的定时器还剩 7 步就到期，即使它在第一步执行了 `WFI`，hart 1 这一轮也最多执行 7 步。若 hart 0 在轮内才设置新的定时器并休眠，其他 hart 可能仍按原预算执行，唤醒检查会等到下一轮。
 
 只有一个 hart 就绪时，调用方直接执行它。此时只有这条指令流访问 RAM，普通读写、原子操作和设备 DMA 都可省去加锁。写入仍会更新页版本。全部等待时，主循环按[虚拟时间](#指令步数和虚拟时间)等待输入或定时器。
 
-并行度受客机可运行任务数量、宿主机核心数和 Go 的 `GOMAXPROCS` 限制。32 是这套固件和内存布局下选用的 hart 上限。测试 64 个 hart 时，OpenSBI 的保护区扩大到 `0x801FFFFF`，而这版 U-Boot 把初始栈放在 `0x80200000` 下方，S 模式的第一次压栈就会触发异常。
+并行度受客机可运行任务数量、宿主机核心数和 Go 的 `GOMAXPROCS` 限制。配置 `64 × 1` 或 `32 × 2` 时，OpenSBI 会报告 64 个 hart。Linux 编译选项 `CONFIG_NR_CPUS` 决定内核最多能管理多少个逻辑 CPU。Ubuntu 22.04.5 的 `6.8.0-149-generic` 内核将它设为 32，配置 64 个 hart 时仍只启用 CPU 0～31。可以在客机里查看上限和在线列表。
+
+```sh
+grep '^CONFIG_NR_CPUS=' "/boot/config-$(uname -r)"
+cat /sys/devices/system/cpu/online
+```
 
 在 Ubuntu 中用以下命令查看逻辑 CPU 数量和分组。实测 Ubuntu 22.04.5 自带的 `lscpu -e` 部分列显示为横线，直接读取内核的 `sysfs` 可以看到完整分组。
 
@@ -107,7 +116,9 @@ for d in /sys/devices/system/cpu/cpu[0-9]*; do
 done
 ```
 
-例如 2 核各 2 线程的输出如下。
+Linux [把启动 hart 编为逻辑 CPU 0](https://github.com/torvalds/linux/blob/v6.17/arch/riscv/kernel/smp.c#L45-L50)。如果 OpenSBI 选中了其他 hart，逻辑 CPU 编号就可能与硬件编号不同。实测一次 `32 × 2` 由 hart 9 引导，CPU 0 的同核线程列表是 `0,9`。做线程绑定时以这次启动的 `thread_siblings_list` 为准。
+
+例如 2 核各 2 线程、由 hart 0 引导时，输出如下。
 
 ```text
 4
@@ -119,10 +130,11 @@ cpu3 核心 1 同核线程 2-3
 
 可以用 `taskset -c 3 grep Cpus_allowed_list /proc/self/status` 让一条命令只在 CPU 3 上运行。此处的 `3` 是从零开始的逻辑 CPU 编号。
 
-下面的命令在 4 个逻辑 CPU 上各启动一个进程计算 1 到 10000 的和。每行都应得到 `50005000`，输出次序可以不同。
+在这台虚拟机的 Bash 里执行下面的命令，在每个在线逻辑 CPU 上各启动一个进程计算 1 到 10000 的和。每行都应得到 `50005000`，输出次序可以不同。
 
 ```sh
-for c in 0 1 2 3; do
+count=$(nproc)
+for ((c=0; c<count; c++)); do
     taskset -c "$c" bash -c 's=0; for ((i=1;i<=10000;i++)); do ((s+=i)); done; echo CPU-$0=$s' "$c" &
 done
 wait
@@ -237,6 +249,12 @@ go run . vms/manual images/jammy-live-server-riscv64.raw
 wsl.exe -d Ubuntu-22.04 --exec bash tools/prepare-kernel.sh vms/ubuntu
 ```
 
+**在独立副本上测试 64 个 hart**　如果原内核只支持 32 个逻辑 CPU，可以在上面命令末尾加 `--noble-6.17`。这个选项从 Ubuntu 24.04 的 `noble-updates` 下载 `linux-image-generic-6.17` 指定的 RISC-V 内核和模块。在 22.04 中试用属于跨版本安装，后续的安全更新和模块兼容性需要单独核对。脚本不修改宿主机或客机的软件源。
+
+实测 Ubuntu 22.04.5 副本使用 `6.17.0-38-generic`（`CONFIG_NR_CPUS=512`）、2 GiB 内存，分别以 `64 × 1` 运行解释器、以 `32 × 2` 启用 JIT。两次均通过 U-Boot 和 GRUB 启动，`nproc` 输出 64，CPU 0～63 全部在线。DHCP 分配成功，SSH 服务处于活动状态。每个逻辑 CPU 分别绑定一个[求和任务](#核心与硬件线程)，64 个进程都得到 `50005000`，随后正常关机。
+
+多 hart 启动时可能看到 `rdtime lacks granularity`。[Linux 6.17 的非对齐访存测速](https://github.com/torvalds/linux/blob/v6.17/arch/riscv/kernel/unaligned_access_speed.c)会取多次拷贝的最短耗时。模拟器的各个 hart 共用时钟，同一轮内两次读数可能相同。此时内核放弃该项测速，仍可通过 `/sys/devices/system/cpu/online` 确认上线数量。
+
 脚本会把 `kernel-update.img` 放进这台机器的目录。保留原有系统盘条目，在 `config.json` 的 `disks` 数组末尾追加以下对象，注意在前一项后补上逗号。
 
 ```json
@@ -262,12 +280,15 @@ sudo poweroff
 
 | 物理地址 | 用途 |
 | --- | --- |
-| `0x80000000` | RAM 起点和 OpenSBI 第一条指令 |
+| `0x80000000` | RAM 起点，1～32 个 hart 时也是 OpenSBI 入口 |
 | `0x80100000` | a2 指向的 fw_dynamic_info，指定下一阶段的地址和权限 |
 | `0x80200000` | U-Boot 入口，OpenSBI 切换到 S 模式后跳到这里 |
+| `0x80400000` | 33～64 个 hart 使用默认固件时的 OpenSBI 入口 |
 | `0x17FE00000` | 默认 4 GiB 内存时 a1 指向这里，RAM 顶部预留 2 MiB 存放设备树 |
 
-每个 hart 的 a0 保存自己的编号，a1 和 a2 指向相同的设备树与启动参数。OpenSBI 让 hart 0 继续执行 U-Boot，其余 hart 等待内核唤醒。U-Boot 读取设备树并初始化 VirtIO，通过 EFI 服务运行磁盘上的 GRUB。内核地址、内核命令行和 initrd 由盘上的引导配置决定。
+每个 hart 的 a0 保存自己的编号，a1 和 a2 指向相同的设备树与启动参数。固件首选 hart 0 做重定位。OpenSBI 会[另行选出一个 hart](https://github.com/riscv-software-src/opensbi/blob/v1.9/lib/sbi/sbi_init.c#L562-L574) 执行 U-Boot，其余 hart 等待内核唤醒。因此日志中的 `Boot HART ID` 可能大于 0。U-Boot 读取设备树并初始化 VirtIO，通过 EFI 服务运行磁盘上的 GRUB。内核地址、内核命令行和 initrd 由盘上的引导配置决定。
+
+[U-Boot 的初始栈顶](https://github.com/u-boot/u-boot/blob/v2025.01/configs/qemu-riscv64_smode_defconfig#L4-L5) 固定在 `0x80200000`，第一次压栈写入 `0x801FFFF8`。64 个 hart 时 OpenSBI 1.9 需要 2 MiB 的 PMP 保护区。模拟器把[可重定位的 OpenSBI](https://github.com/riscv-software-src/opensbi/blob/v1.9/firmware/fw_base.S#L70-L89) 放在 U-Boot 之后的首个 2 MiB 对齐地址，给栈留出空间。已有虚拟机可沿用原来的固件文件。若自行更换固件，超过 32 个 hart 时请使用支持重定位的 `fw_dynamic.bin`。
 
 ## 总线究竟模拟了什么
 
@@ -294,7 +315,7 @@ CPU 取指、加载或存储
 
 同一条 `SB` 指令写入不同的物理地址，会产生不同的效果。把 65 写入 `0x80000020` 会修改 RAM 中的一个字节，写入 `0x10000000` 则会从串口发出字符 A。可以沿 [access.go](../internal/cpu/access.go) → [mmu.go](../internal/cpu/mmu.go) → [bus.go](../internal/machine/bus.go) → [uart.go](../internal/machine/uart.go) 追踪写入过程。
 
-键盘输入经终端送入 UART。启用接收中断后，PLIC 通知 CPU。CPU 根据委托和中断使能位决定是否跳到 `stvec`。内核取走字节、通知 PLIC 处理完成，再通过 `SRET` 恢复权限和 PC。
+宿主终端的键盘输入送入 UART。启用接收中断后，PLIC 通知 CPU。CPU 根据委托和中断使能位决定是否跳到 `stvec`。内核取走字节、通知 PLIC 处理完成，再通过 `SRET` 恢复权限和 PC。[图形控制台](图形与声音.md)则通过 VirtIO Input 发送按键和指针事件。
 
 ### 多个 hart 怎样共享内存
 
@@ -316,11 +337,11 @@ CPU 取指、加载或存储
 
 ### 指令步数和虚拟时间
 
-这台机器使用 Go 解释器，计时思路与 [QEMU 的 icount](https://www.qemu.org/docs/master/devel/tcg-icount.html) 相似。设备树的 `timebase-frequency` 为 1 GHz，表示计时器每个刻度是 1 纳秒。这个数字不代表宿主机每秒能解释十亿条 RISC-V 指令。
+解释器和 JIT 使用相同的虚拟时钟，计时思路与 [QEMU 的 icount](https://www.qemu.org/docs/master/devel/tcg-icount.html) 相似。设备树的 `timebase-frequency` 为 1 GHz，表示计时器每个刻度是 1 纳秒。这个数字不代表宿主机每秒能执行十亿条 RISC-V 指令。
 
 - 各 hart 独立计步，整机的 `mtime` 按本轮进度最大的 hart 前进。比如两个 hart 同时走了 1000 步和 700 步，虚拟时间经过 1000 纳秒。读取 `time`、访问外设、采样中断和结束本轮时同步进度。
 - 本机把每个执行步记为一个周期。默认情况下，普通指令完成后，`mcycle` 和 `minstret` 各加一。进入中断或同步异常时只有 `mcycle` 加一。例如执行 `ECALL` 会进入陷阱，这条指令不计入 `minstret`。两个计数器可通过 `mcountinhibit` 分别暂停。详见 [RISC-V 计数器规范](https://docs.riscv.org/reference/isa/v20260120/unpriv/counters.html)和[机器级 CSR](https://docs.riscv.org/reference/isa/priv/machine.html)。
-- 全部 hart 进入 `WFI` 时，整机检查是否已有可唤醒的中断，再算出到最近的 CLINT 定时器或 RTC 闹钟还有多久。主循环最多等 10 毫秒。串口或网络输入可以提前唤醒，时钟按实际等待时间推进，上限为本次预算。
+- 全部 hart 进入 `WFI` 时，整机检查是否已有可唤醒的中断，再算出到最近的 CLINT、Sstc 定时器或 RTC 闹钟还有多久。主循环最多等 10 毫秒。串口或网络输入可以提前唤醒，时钟按实际等待时间推进，上限为本次预算。
 - 假设解释器每秒执行 5000 万步，客机循环读 `time` 忙等 1 毫秒，就要执行约 100 万步，现实中可能要等 20 毫秒。如果全部 hart 都进入 `WFI` 等这 1 毫秒，宿主机可以直接等待事件。
 
 外设对时序的依赖各有不同。Linux 用 CLINT 定时器安排调度和超时，RTC 以开机时的宿主机时间为起点，随后跟随虚拟时间。磁盘收到队列通知后同步访问文件，UART 把输出缓冲到轮末，这两者都省略了真实设备的传输时延。虚拟网卡在后台通过宿主机 TCP 收发，连接超时使用宿主机时间。随意加快虚拟时钟，可能让客机先判定超时，后台服务还没完成工作。
@@ -329,7 +350,7 @@ CPU 取指、加载或存储
 
 只有一个 hart 就绪时，它可以直接从 RAM [取指](../internal/cpu/step.go)。多个 hart 同时执行时，每个 hart 最多保留 16 个 4 KiB 物理页的副本。取指前核对页版本，其他 hart 或 DMA 改写后会重新读取。执行 `SFENCE.VMA`、切换页表或修改 PMP 权限时，当前执行页的映射随 TLB 一同失效。下次取指要重新检查权限。
 
-16 位压缩编码预先[展开并译码](../internal/cpu/decode.go)，所有 hart 共用一张表。每个 hart 有 4096 个 32 位译码槽，按 `PC >> 2` 选槽。取指仍支持 2 字节对齐，命中时要核对机器码。常见的 `ADDI` 及展开后等价的压缩指令直接调用同一个 Go 函数。整个执行过程不生成宿主机器码。
+解释器把 16 位压缩编码预先[展开并译码](../internal/cpu/decode.go)，所有 hart 共用一张表。每个 hart 有 4096 个 32 位译码槽，按 `PC >> 2` 选槽。取指支持 2 字节对齐，命中时核对机器码。常见的 `ADDI` 及展开后等价的压缩指令直接调用同一个 Go 函数。
 
 ### 解释器优化进度
 
@@ -339,10 +360,10 @@ CPU 取指、加载或存储
 | 译码缓存 | 16 位用共享表，32 位按 PC 选槽并检查原始编码。 |
 | 预解析操作数 | 部分实现。压缩指令先展开，可融合的栈指令预先保存寄存器号和字节偏移。其他指令仍在执行时提取字段。 |
 | 执行循环 | [RunUntil](../internal/cpu/step.go) 在入口检查 PC 对齐和取指页的特权级。遇到定时器到期、步数用完、外设变化、SYSTEM 指令或陷阱就交回控制权。 |
-| 连续指令和基本块 | 已有连续解释和代码页缓存。尚未把一整段直线代码译成可重复执行的基本块。 |
+| 连续指令和基本块 | 解释器连续执行并复用取指页。启用 JIT 后，反复执行的基本块可编译为宿主机代码。每个 hart 单独缓存，重用前核对客机机器码。 |
 | 指令融合 | [连续保存或恢复寄存器](../internal/cpu/fusion.go)时，多条同类栈指令共用一次地址转换和执行分派。 |
 | 浮点运算 | [浮点单元](../internal/softfloat/round.go)用两个 `uint64` 保存中间尾数。两个双精度数相乘最多需要 106 位，融合乘加在加法完成后只舍入一次。浮点和整数加载共用 RAM 访问路径。 |
-| JIT | 尚未实现。当前版本在 Go 中解释执行。 |
+| JIT | [即时编译器](../internal/cpu/jit_amd64.go)在 Windows 和 Linux 的 amd64 宿主机上可选。暂不支持的指令、剩余步数不足等情况交回解释器。 |
 
 例如 `C.SDSP ra, 0(sp)` 和 `C.SDSP s0, 8(sp)` 连续出现时，若两条指令都在当前代码页、访问同一个已检查权限的栈页，便可以共用一次地址转换。多 hart 并行时，这批读写只锁一次栈页所在的组。PC 前进 4 字节，按两条指令计数。如果定时器在第一条之后到期，CPU 执行完第一条就交回主板。遇到跨页、取指副本失效或会改变栈指针的读取，CPU 会结束这批操作，重新检查下一条指令。
 
@@ -350,7 +371,11 @@ CPU 取指、加载或存储
 
 **外设分工**　[串口输入](../internal/vm/console.go)和[网络收发](../internal/vm/network.go)可以阻塞在宿主机 I/O 上，各自通过 goroutine 把结果交给整机。Go 负责把 goroutine 调度到宿主机线程上，一个设备无需独占一个线程。磁盘队列直接读写客机 RAM，完成后再通知中断。定时器跟随客机执行进度。将这些操作全部移入后台需要额外同步描述符、内存写入和中断顺序。
 
-新一轮测量中，单 hart 启动到登录提示用了 175.7 秒，6972 次磁盘请求合计约 0.18 秒。四 hart 启动用了 168.8 秒，其中只有一个 hart 就绪的轮次占了约 119.4 秒。[跨模拟器对照和耗时分析](性能对比.md)记录了样本范围和复测方法。
+当前解释器和 JIT 的测量范围、对比结果与复测方法见[性能对比](性能对比.md)。
+
+## 历史版本的解释器测试
+
+以下数据来自加入 JIT 前的开发版本，供回顾各次优化。一组历史测量中，单 hart 启动到登录提示用了 175.7 秒，6972 次磁盘请求合计约 0.18 秒。四 hart 启动用了 168.8 秒，其中只有一个 hart 就绪的轮次占了约 119.4 秒。
 
 ### 纯 Go 解释器实测
 
@@ -477,7 +502,7 @@ go test -run '^$' -bench '^BenchmarkRun(Four)?$' -benchmem -count=3 ./internal/m
 
 两次相差约 78 秒。第二次还换了路由器网段和 DHCP 配置，系统盘经过了一次正常关机，宿主机缓存和负载也可能不同。这个结果只描述这两次开机，不能直接推算安装、持续写盘或大量终端输出的耗时。
 
-### 减少引导等待
+## 减少引导等待
 
 已安装的系统可以在客机中调整 [GRUB 的终端和倒计时](https://www.gnu.org/software/grub/manual/grub/grub.pdf#page=32)，继续通过 EFI 引导，默认直接选择第一项。以下文件名用于新配置，如果已经有对应选项，修改原有设置即可。
 
