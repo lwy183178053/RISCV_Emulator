@@ -32,6 +32,24 @@ func runSteps(t *testing.T, m *Machine, count int) uint64 {
 	return idle
 }
 
+func TestTimerCSR(t *testing.T) {
+	m := New(4096, 1, 1)
+	h := &m.Harts[0]
+	base := h.PC
+	h.CSR[0x305] = base + 64 // mtvec
+	h.CSR[0x30a] = 1 << 63   // menvcfg.STCE
+	h.CSR[0x300] |= 1 << 3   // mstatus.MIE
+	h.CSR[0x304] = 1 << 5    // mie.STIE
+	h.X[1] = 2
+	m.Write(base, 4, 0x14d09073) // csrw stimecmp,x1
+	m.Write(base+4, 4, 0x00110113)
+	m.Write(base+8, 4, 0x00110113)
+	runSteps(t, m, 3)
+	if h.PC != base+64 || h.X[2] != 1 || h.CSR[0x342] != 1<<63|5 || h.CSR[0x341] != base+8 {
+		t.Fatalf("写比较器后未在第 2 步准时中断，PC=%x x2=%d", h.PC, h.X[2])
+	}
+}
+
 func TestUART(t *testing.T) {
 	m := New(64, 1, 1)
 	u, h := &m.UART, &m.Harts[0]
@@ -302,6 +320,25 @@ func TestBootLayout(t *testing.T) {
 	}
 	if m.Boot([]byte{1}, nil) == nil {
 		t.Fatal("不能缺少引导程序")
+	}
+}
+
+func TestBoot64Harts(t *testing.T) {
+	m := New(8<<20, 32, 2)
+	defer m.Close()
+	if err := m.Boot([]byte{0x13}, []byte{0x34, 0x12}); err != nil {
+		t.Fatal(err)
+	}
+	h := &m.Harts[63]
+	entry, _ := m.Read(h.X[12]+16, 8)
+	if h.X[10] != 63 || h.PC != 0x80400000 || entry != 0x80200000 || h.X[11] < h.PC+(2<<20) {
+		t.Fatalf("hart 63 引导地址错误，pc=%#x a0=%d a1=%#x U-Boot=%#x", h.PC, h.X[10], h.X[11], entry)
+	}
+	if v, _ := m.Read(h.PC, 1); v != 0x13 {
+		t.Fatal("OpenSBI 没有加载到复位地址")
+	}
+	if err := m.Boot([]byte{1}, make([]byte, (2<<20)+1)); err == nil {
+		t.Fatal("应拒绝 OpenSBI 与设备树重叠的布局")
 	}
 }
 

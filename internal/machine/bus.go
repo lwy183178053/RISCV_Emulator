@@ -15,8 +15,22 @@ const (
 	plicSize   = 0x200000 + 2*MaxHarts*0x1000
 	uartSize   = 0x100
 	MaxDisks   = 8
+	MaxNICs    = 3
 	virtioBase = 0x10001000
 	virtioSize = 0x1000 // 每个 VirtIO 设备占一个 4 KiB 寄存器窗口
+)
+
+// 固定槽位，移除可选设备时其余设备的 MMIO 地址、PCI 编号和 IRQ 保持不变。
+const (
+	netSlot = MaxDisks + iota
+	gpuSlot
+	keyboardSlot
+	pointerSlot
+	soundSlot
+	rngSlot
+	consoleSlot
+	extraNetSlot
+	deviceCount = extraNetSlot + MaxNICs - 1
 )
 
 // 每个 hart 各有一个总线端口，记录本轮已执行步数。所有端口都连到同一块主板。
@@ -31,7 +45,8 @@ type board struct {
 	CLINT   CLINT
 	RTC     RTC
 	PLIC    PLIC
-	devices [MaxDisks + 1]*virtio.Device // 最后一个槽位留给网卡
+	devices [deviceCount]*virtio.Device
+	pci     bool
 	Stopped bool
 	Reboot  bool
 
@@ -61,6 +76,12 @@ func (b *Bus) Time() uint64 {
 func (b *Bus) attach(slot int, d *virtio.Device) {
 	d.Base = virtioBase + uint64(slot)*virtioSize
 	d.IRQ = uint32(slot + 1)
+	if d.IRQ >= 10 { // IRQ 10、11 留给串口和 RTC。
+		d.IRQ += 2
+	}
+	if b.pci {
+		d.EnablePCI(pciBase + uint64(slot)*virtio.BARSize)
+	}
 	b.devices[slot] = d
 }
 
@@ -105,7 +126,10 @@ func (b *Bus) mmio(addr uint64, size int, v uint64, write bool) (uint64, error) 
 		}
 		return 0, nil
 	}
-	if slot := (addr - virtioBase) / virtioSize; slot < uint64(len(b.devices)) {
+	if b.pci && (addr-pciECAM < pciECAMSize || addr-pciBase < pciSize) {
+		return b.pciAccess(addr, size, v, write)
+	}
+	if slot := (addr - virtioBase) / virtioSize; !b.pci && slot < uint64(len(b.devices)) {
 		if d := b.devices[slot]; d != nil {
 			return d.Access(&b.RAM, addr-d.Base, size, uint32(v), write)
 		}

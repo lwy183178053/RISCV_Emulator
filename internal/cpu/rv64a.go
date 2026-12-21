@@ -33,7 +33,10 @@ type reservation struct {
 }
 
 func (s *step) atomicAddress(size int, perm byte) (uint64, error) {
-	addr := s.src1()
+	addr := s.dataAddress(s.src1())
+	if s.watch&perm != 0 && s.breakpoint(addr, perm) {
+		return 0, fault(3, addr, "原子访存断点")
+	}
 	if addr%uint64(size) != 0 {
 		// 普通访存支持非对齐；原子操作不能拆分，按特权规范 1.11 报访问错误。
 		return 0, fault(accessCode(perm), addr, "原子指令地址未对齐")

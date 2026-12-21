@@ -5,7 +5,7 @@ import "encoding/binary"
 // 普通 LD、SD 命中整页 RAM 时也可直接访问，跨页、缺页、外设走通用路径。
 func load64(s *step) error {
 	addr := s.src1() + s.i.immI()
-	if p, tag := s.lookup(addr, readPerm); p.tag == tag && addr&pageMask <= pageSize-8 {
+	if p := s.mappedPage(addr, readPerm); p != nil && addr&pageMask <= pageSize-8 {
 		return s.putX(s.ram.ReadMapped64(p.page | addr&pageMask))
 	}
 	v, err := s.read(addr, 8, readPerm)
@@ -17,7 +17,7 @@ func load64(s *step) error {
 
 func store64(s *step) error {
 	addr := s.src1() + s.i.immS()
-	if p, tag := s.lookup(addr, writePerm); p.tag == tag && addr&pageMask <= pageSize-8 {
+	if p := s.mappedPage(addr, writePerm); p != nil && addr&pageMask <= pageSize-8 {
 		s.ram.WriteMapped64(p.page|addr&pageMask, s.src2())
 		return nil
 	}
@@ -43,8 +43,8 @@ func (s *step) stackRun(perm byte) bool {
 	if budget < 2 || sp&7 != 0 || s.code.Data == nil {
 		return false
 	}
-	p, tag := s.lookup(sp, perm)
-	if p.tag != tag {
+	p := s.mappedPage(sp, perm)
+	if p == nil {
 		return false
 	}
 
@@ -79,6 +79,5 @@ func (s *step) stackRun(perm byte) bool {
 	// 主循环已为第一条预留了 2 字节，并会给它计数。
 	s.next += 2 * (n - 1)
 	*s.steps += n - 1
-	s.retire(s.inhibit, n-1)
 	return true
 }

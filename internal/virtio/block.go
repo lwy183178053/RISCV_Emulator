@@ -1,4 +1,4 @@
-// Package virtio 实现 VirtIO 1.x 的 MMIO 接口、块设备和有线网卡。
+// Package virtio 实现 VirtIO 1.x 的 MMIO、PCI 接口及其外设。
 package virtio
 
 import (
@@ -45,7 +45,7 @@ func NewBlock(f *os.File, readOnly bool) (*Block, error) {
 	}
 	le.PutUint64(b.config[:], b.SizeBytes/sectorSize)
 	le.PutUint32(b.config[12:], maxQueue-2)
-	b.handlers = []request{b.request}
+	b.initQueues(b.request)
 	return b, nil
 }
 
@@ -53,7 +53,8 @@ func (b *Block) SameFile(other *Block) bool { return os.SameFile(b.info, other.i
 func (b *Block) Close() error               { return b.file.Close() }
 
 // 一次请求依次包含头、零个或多个数据缓冲和末尾的状态字节。
-func (b *Block) request(chain []buffer) error {
+func (b *Block) request(t *transfer) error {
+	chain := t.chain
 	if len(chain) < 2 || chain[0].write || len(chain[0].data) < 16 {
 		return fmt.Errorf("无效的 VirtIO 块请求头")
 	}

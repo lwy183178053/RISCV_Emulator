@@ -21,11 +21,14 @@ type step struct {
 	bus     Bus
 	ram     *memory.RAM
 	raw, i  instruction
-	next    uint64  // 默认顺序前进，分支、跳转和特权返回可改写
-	idle    bool    // WFI 暂停当前 hart，其他 hart 仍可运行
+	next    uint64 // 默认顺序前进，分支、跳转和特权返回可改写
+	idle    bool   // WFI 暂停当前 hart，其他 hart 仍可运行
+	fast    bool   // 本执行段可复用普通数据访问的权限标签
+	dataTag uint64
 	inhibit uint64  // 记录指令执行前的计数开关，写 CSR 时可暂停本次自增
 	steps   *uint64 // 主板的执行进度。融合指令也不能越过 end。
 	end     uint64
+	counted uint64 // 已计入周期和退休指令计数器的步数
 	single  uint64 // Step 复用的单步计数
 }
 
@@ -40,8 +43,9 @@ func (s *step) putX(value uint64) error {
 
 // 当前执行页。多 hart 按版本检查页内容，按虚拟地址和特权级检查取指权限。
 type codePage struct {
-	base uint64
-	priv Privilege
+	base     uint64
+	physical uint64
+	priv     Privilege
 	memory.CodePage
 }
 
@@ -52,7 +56,7 @@ func (s *step) fetch() (instruction, error) {
 		pa, err := s.resolve(base, pageSize, executePerm)
 		if err == nil {
 			if code, ok := s.ram.Code(pa, &s.codeCache); ok {
-				s.code = codePage{base, s.Priv, code}
+				s.code = codePage{base, pa, s.Priv, code}
 				return instruction(binary.LittleEndian.Uint32(code.Data[offset:])), nil
 			}
 		}
@@ -88,22 +92,35 @@ func (c *CPU) Step() (bool, error) {
 	return c.RunUntil(&c.scratch.single, 1, new(atomic.Uint64), 0)
 }
 
-func (c *CPU) retire(inhibit, n uint64) {
-	if inhibit == inhibitCounters {
-		return
+// 普通指令看不到 CSR。只在访问 CSR、退出执行段或进入陷阱前结算一次。
+func (s *step) retire() {
+	n := *s.steps - s.counted
+	s.counted = *s.steps
+	if s.hpmMask != 0 {
+		s.countEvents(s.inhibit, n, true)
 	}
-	if inhibit&1 == 0 {
-		c.CSR[mcycle] += n
+	if s.inhibit&1 == 0 {
+		s.CSR[mcycle] += n
 	}
-	if inhibit&4 == 0 {
-		c.CSR[minstret] += n
+	if s.inhibit&4 == 0 {
+		s.CSR[minstret] += n
 	}
+}
+
+func (s *step) finish(err error) (bool, error) {
+	s.fast = false
+	s.retire()
+	if err != nil {
+		return false, s.trap(err, s.steps)
+	}
+	return s.idle, nil
 }
 
 // RunUntil 最多执行到本轮的 end 步。每步更新总线进度，让 MMIO 和 time 读到准确时刻。
 // changes 记录外设访问次数，seen 是主板上次采样中断时读到的值。
 // 外设变化、SYSTEM 指令或陷阱会提前交还控制权，返回值表示是否进入 WFI。
 func (c *CPU) RunUntil(steps *uint64, end uint64, changes *atomic.Uint64, seen uint64) (bool, error) {
+	c.yield = false
 	if *steps >= end {
 		return false, nil
 	}
@@ -121,13 +138,24 @@ func (c *CPU) RunUntil(steps *uint64, end uint64, changes *atomic.Uint64, seen u
 		return false, c.trap(fault(0, c.PC, "取指地址未对齐"), steps)
 	}
 	s := &c.scratch
-	s.steps, s.end = steps, end
-	s.idle, s.inhibit = false, c.CSR[mcountinhibit]
+	s.steps, s.end, s.counted = steps, end, *steps
+	s.idle, s.inhibit = false, c.inhibited()
 	if c.code.priv != c.Priv || c.code.Changed(s.ram) {
 		c.code = codePage{}
 	}
+	s.fast = c.watch == 0 && !c.masking
+	if s.fast {
+		s.dataTag = s.accessTag(readPerm) &^ readPerm
+	}
+	if c.jit != nil && s.fast {
+		c.jit.prepare(s)
+	}
+	leader := true
 	for {
 		pc := c.PC
+		if c.watch&executePerm != 0 && c.breakpoint(pc, executePerm) {
+			return s.finish(fault(3, pc, "执行断点"))
+		}
 		offset := pc - c.code.base // 无符号减法同时检查当前页上下界。
 		var bits instruction
 		if !c.code.VersionChanged() && c.code.Data != nil && offset <= pageSize-4 {
@@ -136,8 +164,15 @@ func (c *CPU) RunUntil(steps *uint64, end uint64, changes *atomic.Uint64, seen u
 			var err error
 			bits, err = s.fetch()
 			if err != nil {
-				return false, c.trap(err, steps)
+				return s.finish(err)
 			}
+		}
+
+		if c.jit != nil && leader && c.jit.eligible(s) && c.jit.execute(s) {
+			if *steps >= end || changes.Load() != seen {
+				return s.finish(nil)
+			}
+			continue
 		}
 
 		var d *decoded
@@ -159,15 +194,17 @@ func (c *CPU) RunUntil(steps *uint64, end uint64, changes *atomic.Uint64, seen u
 		} else {
 			s.raw, s.i = bits, i
 			if err := d.run(s); err != nil {
-				return false, c.trap(err, steps)
+				return s.finish(err)
 			}
 		}
 		c.PC = s.next
-		c.retire(s.inhibit, 1)
+		leader = i&0x73 == 0x63 // 分支、JAL、JALR 后从新基本块开始。
 		*steps++
 		// SYSTEM 可能改变特权级、中断使能或计数开关，下一条指令前要重新检查。
 		if *steps >= end || i&0x7f == 0x73 || changes.Load() != seen {
-			return s.idle, nil
+			return s.finish(nil)
 		}
 	}
 }
+
+func (c *CPU) Yielded() bool { return c.yield }

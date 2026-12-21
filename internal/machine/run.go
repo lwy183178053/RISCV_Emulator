@@ -80,7 +80,7 @@ func (m *Machine) runHart(id, quantum int) {
 	b := &h.port
 	var seen, next uint64
 	for b.steps < uint64(quantum) {
-		if b.steps == next || b.changes.Load() != seen {
+		if b.steps == next || b.changes.Load() != seen || h.TimerChanged() {
 			b.mu.Lock()
 			b.advance(b.steps)
 			m.signals(id)
@@ -101,12 +101,16 @@ func (m *Machine) runHart(id, quantum int) {
 			h.waiting = true
 			return
 		}
+		if h.Yielded() {
+			return
+		}
 	}
 }
 
 // 到最近的定时器、RTC 闹钟或 mtime 回绕还有多少纳秒。
 func (m *Machine) untilTimer(id int, ticks uint64) uint64 {
 	now := m.CLINT.MTime
+	ticks = m.Harts[id].UntilSupervisorTimer(now, ticks)
 	if cmp := m.CLINT.MTimeCmp[id]; cmp > now {
 		ticks = min(ticks, cmp-now)
 	}
@@ -146,5 +150,8 @@ func (m *Machine) Close() {
 		}
 	}
 	m.workers.Wait()
+	for id := range m.Harts {
+		m.Harts[id].CloseJIT()
+	}
 	m.CloseDisks()
 }

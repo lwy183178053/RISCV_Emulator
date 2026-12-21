@@ -84,6 +84,9 @@ func (c *CPU) region(i int, cfg byte) (uint64, uint64) {
 }
 
 func (c *CPU) effective(perm byte) Privilege {
+	if c.hlv {
+		return Privilege(c.CSR[hstatus] >> 8 & 1)
+	}
 	if perm != executePerm && c.CSR[mstatus]&mprv != 0 {
 		return Privilege(c.CSR[mstatus] >> 11 & 3)
 	}

@@ -56,4 +56,30 @@ func TestSpecialValues(t *testing.T) {
 	check("有符号下限", 1<<63, 0)(Double.ToInt(0xc3e0000000000000, 64, false, RNE))
 	check("负小数舍入到零", 0, NX)(Double.ToInt(math.Float64bits(-0.25), 64, true, RTZ))
 	check("负小数舍入后越界", 0, NV)(Double.ToInt(math.Float64bits(-0.25), 64, true, RDN))
+	check("静默比较 qNaN", 0, 0)(Single.Compare(Single.NaN, 0, 4))
+	check("静默比较 sNaN", 0, NV)(Single.Compare(0x7f800001, 0, 5))
+	check("FMINM 传播 NaN", Single.NaN, 0)(Single.MinMaxM(0, Single.NaN, false))
+	check("FROUND 保留负零", Double.Sign, 0)(Double.RoundIntegral(math.Float64bits(-0.25), RNE, false))
+	check("FROUNDNX", math.Float64bits(2), NX)(Double.RoundIntegral(math.Float64bits(2.5), RNE, true))
+	check("FCVTMOD 无穷", 0, NV)(Double.ModWord(Double.inf))
+}
+
+func TestHalfRoundTrip(t *testing.T) {
+	// 所有 binary16 位模式都能精确扩宽；NaN 转换后只保留规范值。
+	for h := uint64(0); h < 1<<16; h++ {
+		want, flags := h, uint64(0)
+		if h&0x7fff > 0x7c00 {
+			want = Half.NaN
+			if h&0x200 == 0 {
+				flags = NV
+			}
+		}
+		for _, format := range [...]Format{Single, Double} {
+			x, exc := format.Convert(Half, h, RNE)
+			got, loss := Half.Convert(format, x, RNE)
+			if got != want || flags != exc || loss != 0 {
+				t.Fatalf("half %#x -> %#x/%d -> %#x/%d", h, x, exc, got, loss)
+			}
+		}
+	}
 }

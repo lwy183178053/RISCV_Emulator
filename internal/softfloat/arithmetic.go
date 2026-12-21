@@ -19,6 +19,9 @@ func (f Format) nanFlags(values ...uint64) uint64 {
 }
 
 func (f Format) number(a uint64) float64 {
+	if f == Half {
+		a, _ = Double.Convert(Half, a, RNE)
+	}
 	if f == Single {
 		return float64(math.Float32frombits(uint32(a)))
 	}
@@ -230,14 +233,23 @@ func (f Format) MinMax(a, b uint64, maximum bool) (uint64, uint64) {
 	return b, 0
 }
 
-// funct3 的 0、1、2 分别对应 FLE、FLT、FEQ。
+// Zfa 的 FMINM 和 FMAXM 在任一输入为 NaN 时传播规范 NaN。
+func (f Format) MinMaxM(a, b uint64, maximum bool) (uint64, uint64) {
+	if f.isNaN(a) || f.isNaN(b) {
+		return f.NaN, f.nanFlags(a, b)
+	}
+	return f.MinMax(a, b, maximum)
+}
+
+// funct3 的 0、1、2 分别对应 FLE、FLT、FEQ。4 和 5 是静默比较 FLEQ、FLTQ。
 func (f Format) Compare(a, b uint64, funct3 uint32) (uint64, uint64) {
 	if f.isNaN(a) || f.isNaN(b) {
-		if funct3 == 2 {
+		if funct3 >= 2 {
 			return 0, f.nanFlags(a, b)
 		}
 		return 0, NV
 	}
+	funct3 &= 3
 	x, y := f.number(a), f.number(b)
 	if funct3 == 0 && x <= y || funct3 == 1 && x < y || funct3 == 2 && x == y {
 		return 1, 0

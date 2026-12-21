@@ -15,6 +15,9 @@ type RAM struct {
 	reserved reservations
 }
 
+// RAM 由一个 hart 独占时，不需要额外的取指副本和跨 hart 保留记录。
+func (r *RAM) SingleHart() bool { return r.shared == nil }
+
 // 先减后比较，避免地址加长度溢出。越界时返回 nil。
 func (r *RAM) bytes(addr, length uint64) []byte {
 	offset := addr - r.Base

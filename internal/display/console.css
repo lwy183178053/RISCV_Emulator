@@ -1,0 +1,72 @@
+:root {
+  font: 14px/1.5 "SF Pro Display", "Helvetica Neue", "Microsoft YaHei UI", sans-serif;
+  background: #f7f6f3;
+  color: #21211f;
+  --line: #e3e2df;
+}
+* { box-sizing: border-box }
+[hidden], #notice:empty { display: none }
+body {
+  margin: 0;
+  height: 100dvh;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+  padding: 0 20px;
+}
+header, footer, nav, .device, button { display: flex; align-items: center; gap: 10px }
+header, footer { justify-content: space-between; flex-wrap: wrap; padding: 14px 0 }
+h1 { font-size: 18px; letter-spacing: -.035em; margin: 0; overflow-wrap: anywhere }
+svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round }
+.chip { width: 23px; height: 23px; flex: none }
+#status { font-size: 12px; padding: 2px 9px; border-radius: 12px; white-space: nowrap; color: #745318; background: #fbf3db }
+#status.online, #speaker[aria-pressed=true] { background: #e4f0e3; color: #346538 }
+#mic[aria-pressed=true], #status.offline { background: #fdebec; color: #9f2f2d }
+nav { gap: 6px }
+button, select {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: white;
+  color: inherit;
+  cursor: pointer;
+  font: inherit;
+  font-size: 13px;
+  padding: 0 11px;
+  height: 34px;
+  gap: 6px;
+  transition: transform .15s ease;
+}
+button:hover, select:hover { border-color: #8c8a84 }
+button:active { transform: scale(.98) }
+#full { background: #21211f; color: white; padding: 0 9px; border: none }
+#full:hover { background: #393937 }
+#screen {
+  display: flex;
+  overflow: auto;
+  background: #1b1c1b;
+  border-radius: 8px;
+  color: #dcddd9;
+}
+#screen:focus-within { outline: 2px solid #7f9980; outline-offset: 2px }
+#screen:fullscreen { border-radius: 0; display: flex; background: #101110 }
+#waiting { margin: auto; text-align: center; padding: 24px }
+#waiting svg { width: 40px; height: 40px; stroke-width: 1.4; color: #a6a9a5 }
+#retry { color: #252622; margin: auto }
+canvas {
+  margin: auto;
+  flex: none;
+  outline: none;
+  touch-action: none;
+  user-select: none;
+}
+canvas:focus { cursor: none }
+canvas.touchscreen:focus { cursor: crosshair }
+footer { font-size: 13px; color: #65655f; min-height: 44px }
+#info, kbd { font-family: "SF Mono", Consolas, monospace }
+kbd { padding: 1px 5px; border-radius: 4px; border: 1px solid var(--line); background: #fff }
+#notice { color: #9f2f2d }
+@media (max-width: 700px) {
+  body { padding: 0 10px }
+  header, footer { padding: 9px 0; gap: 6px }
+  button, select { padding: 0 8px }
+  footer { font-size: 12px }
+}

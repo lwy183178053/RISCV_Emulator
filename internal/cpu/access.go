@@ -2,6 +2,12 @@ package cpu
 
 // 普通访存允许非对齐。跨页时两边的物理地址可能不连续。
 func (s *step) read(addr uint64, size int, perm byte) (uint64, error) {
+	if s.masking && perm != executePerm {
+		addr = s.dataAddress(addr)
+	}
+	if perm == readPerm && s.watch&readPerm != 0 && s.breakpoint(addr, readPerm) {
+		return 0, fault(3, addr, "读取断点")
+	}
 	if addr&pageMask+uint64(size) > pageSize {
 		var v uint64
 		for i := range size {
@@ -28,6 +34,12 @@ func (s *step) read(addr uint64, size int, perm byte) (uint64, error) {
 }
 
 func (s *step) store(addr uint64, size int, v uint64) error {
+	if s.masking {
+		addr = s.dataAddress(addr)
+	}
+	if s.watch&writePerm != 0 && s.breakpoint(addr, writePerm) {
+		return fault(3, addr, "写入断点")
+	}
 	if addr&pageMask+uint64(size) > pageSize {
 		// 先验证两页再写，避免第二页故障时已改动第一页。
 		var target [8]uint64
@@ -49,7 +61,7 @@ func (s *step) store(addr uint64, size int, v uint64) error {
 		}
 		return nil
 	}
-	if p, tag := s.lookup(addr, writePerm); p.tag == tag {
+	if p := s.mappedPage(addr, writePerm); p != nil {
 		s.ram.WriteMapped(p.page|addr&pageMask, size, v)
 		return nil
 	}

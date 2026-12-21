@@ -132,7 +132,7 @@ func (s *step) load(size int, signed bool) error {
 // 整数和浮点加载共用 rs1 + 立即数的寻址方式。
 func (s *step) loadReg(size int) (uint64, error) {
 	addr := s.src1() + s.i.immI()
-	if p, tag := s.lookup(addr, readPerm); p.tag == tag && addr&pageMask+uint64(size) <= pageSize {
+	if p := s.mappedPage(addr, readPerm); p != nil && addr&pageMask+uint64(size) <= pageSize {
 		pa := p.page | addr&pageMask
 		if v, ok := s.ram.ReadDirect(pa, size); ok {
 			return v, nil

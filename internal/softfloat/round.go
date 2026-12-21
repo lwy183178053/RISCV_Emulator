@@ -33,6 +33,7 @@ type Format struct {
 }
 
 var (
+	Half   = Format{10, 15, 1 << 15, 0x7c00, 0x7e00}
 	Single = Format{23, 127, 1 << 31, 0x7f800000, 0x7fc00000}
 	Double = Format{52, 1023, 1 << 63, 0x7ff0000000000000, 0x7ff8000000000000}
 )

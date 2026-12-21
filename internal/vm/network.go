@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"time"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
@@ -31,7 +32,7 @@ func newNetwork() *network {
 }
 
 // 这里是宿主机上的接线地址。客机的 IP、网关、DNS 由 Ubuntu 设置或通过 DHCP 获取。
-func (n *network) attach(m *machine.Machine) error {
+func (n *network) validate() error {
 	if !n.RouterIP.IsValid() {
 		n.RouterIP = defaultRouter.Addr()
 	}
@@ -41,11 +42,35 @@ func (n *network) attach(m *machine.Machine) error {
 	if n.RouterPort == 0 {
 		n.RouterPort = defaultRouter.Port()
 	}
-	mac, err := net.ParseMAC(n.MAC)
-	if err != nil || len(mac) != 6 || mac[0]&1 != 0 || [6]byte(mac) == [6]byte{} {
-		return fmt.Errorf("network.mac 应为非零的 6 字节单播 MAC 地址")
+	return nil
+}
+
+// 先检查所有地址，避免配置出错时只接入一部分网卡。
+func (cfg config) attachNetwork(m *machine.Machine) error {
+	addresses := slices.Clip(cfg.IsolatedNICs)
+	if cfg.Network != nil {
+		if err := cfg.Network.validate(); err != nil {
+			return err
+		}
+		addresses = append(addresses, cfg.Network.MAC)
 	}
-	m.AttachNet([6]byte(mac))
+	var macs [machine.MaxNICs][6]byte
+	if len(addresses) > len(macs) {
+		return fmt.Errorf("最多支持 %d 张网卡", len(macs))
+	}
+	for i, address := range addresses {
+		mac, err := net.ParseMAC(address)
+		if err != nil || len(mac) != 6 || mac[0]&1 != 0 || [6]byte(mac) == [6]byte{} {
+			return fmt.Errorf("网卡需要非零的 6 字节单播 MAC 地址，收到 %q", address)
+		}
+		macs[i] = [6]byte(mac)
+		if slices.Contains(macs[:i], macs[i]) {
+			return fmt.Errorf("网卡 MAC 地址重复 %q", address)
+		}
+	}
+	for i := range addresses {
+		m.AttachNet(i, macs[i], i < len(cfg.IsolatedNICs))
+	}
 	return nil
 }
 

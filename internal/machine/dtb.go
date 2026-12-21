@@ -46,11 +46,13 @@ func (m *Machine) DeviceTree() []byte {
 	t.Cells("timebase-frequency", Timebase)
 	// 每个 hart 占用一对编号，分别供 cpu-map 和中断控制器引用。
 	cpuRef := func(id int) uint32 { return uint32(4 + 2*id) }
-	ext := "zicsr_zifencei_zicntr"
+	ext := "zicsr_zifencei_zicntr_zihpm_zihintpause_zihintntl_zicond_zimop_zicbom_zicbop_zicboz_" +
+		"zawrs_zba_zbb_zbs_zca_zcb_zcd_zcmop_zfa_zfhmin_zvbb_zvfhmin_zvl128b_" +
+		"smstateen_sscofpmf_ssnpm_ssstateen_sstc_supm_svinval_svnapot_svpbmt"
 	if !m.HardwareAD {
 		ext += "_svade"
 	}
-	isaList := "i\x00m\x00a\x00f\x00d\x00c\x00" + strings.ReplaceAll(ext, "_", "\x00")
+	isaList := "i\x00m\x00a\x00f\x00d\x00c\x00b\x00v\x00h\x00" + strings.ReplaceAll(ext, "_", "\x00")
 	var clintIRQs, plicIRQs []uint32
 	for id := range m.Harts {
 		intc := cpuRef(id) + 1
@@ -60,9 +62,12 @@ func (m *Machine) DeviceTree() []byte {
 		t.Cells("phandle", cpuRef(id))
 		t.String("device_type", "cpu")
 		t.String("compatible", "riscv")
-		t.String("riscv,isa", "rv64imafdc_"+ext)
+		t.String("riscv,isa", "rv64imafdcbvh_"+ext)
 		t.String("riscv,isa-base", "rv64i")
 		t.String("riscv,isa-extensions", isaList)
+		t.Cells("riscv,cbom-block-size", 64)
+		t.Cells("riscv,cbop-block-size", 64)
+		t.Cells("riscv,cboz-block-size", 64)
 		t.String("mmu-type", "riscv,sv39")
 		t.Cells("reg", uint32(id))
 		t.String("status", "okay")
@@ -121,14 +126,18 @@ func (m *Machine) DeviceTree() []byte {
 	t.Cells("interrupt-parent", 2)
 	t.Cells("interrupts", rtcIRQ)
 	t.End()
-	for _, d := range m.devices {
-		if d == nil {
-			continue
+	if m.pci {
+		m.pciNode(&t)
+	} else {
+		for _, d := range m.devices {
+			if d == nil {
+				continue
+			}
+			node("virtio_mmio", d.Base, virtioSize, "virtio,mmio")
+			t.Cells("interrupt-parent", 2)
+			t.Cells("interrupts", d.IRQ)
+			t.End()
 		}
-		node("virtio_mmio", d.Base, virtioSize, "virtio,mmio")
-		t.Cells("interrupt-parent", 2)
-		t.Cells("interrupts", d.IRQ)
-		t.End()
 	}
 	// OpenSBI 用这个 SiFive 寄存器处理关机和复位。
 	node("test", powerBase, 0x1000, "sifive,test1\x00sifive,test0\x00syscon")

@@ -12,11 +12,6 @@ func (cfg config) attach(m *machine.Machine, dir *os.Root, media string, auto *a
 	if auto != nil && media == "" {
 		return fmt.Errorf("自动安装需要只读安装镜像")
 	}
-	if cfg.Network != nil {
-		if err := cfg.Network.attach(m); err != nil {
-			return err
-		}
-	}
 	if media != "" {
 		f, err := os.Open(media)
 		if err != nil {
@@ -60,10 +55,13 @@ func (cfg config) attach(m *machine.Machine, dir *os.Root, media string, auto *a
 		}
 		if auto != nil {
 			// 只把刚创建的系统盘交给自动安装器。其余数据盘等安装后再接入。
-			return auto.attach(m, dir)
+			if err := auto.attach(m, dir); err != nil {
+				return err
+			}
+			break
 		}
 	}
-	return nil
+	return cfg.attachNetwork(m)
 }
 
 // 系统盘只在安装时创建。额外的数据盘指定容量后可按需创建。

@@ -13,7 +13,15 @@ var compressedOps = []struct {
 	mask, match instruction
 	expand      func(compressed) instruction
 }{
-	{0xFFFF, 0x9002, func(c compressed) instruction { return 0x00100073 }},                       // C.EBREAK
+	{0xFFFF, 0x9002, func(c compressed) instruction { return 0x00100073 }},                        // C.EBREAK
+	{0xF8FF, 0x6081, func(c compressed) instruction { return 0x13 }},                              // Zcmop，保留的 C.LUI 编码
+	{0xFC03, 0x8000, func(c compressed) instruction { return c.load(0x4003, c.byteOffset()) }},    // C.LBU
+	{0xFC43, 0x8400, func(c compressed) instruction { return c.load(0x5003, c.field(5, 5, 1)) }},  // C.LHU
+	{0xFC43, 0x8440, func(c compressed) instruction { return c.load(0x1003, c.field(5, 5, 1)) }},  // C.LH
+	{0xFC03, 0x8800, func(c compressed) instruction { return c.store(0x23, c.byteOffset()) }},     // C.SB
+	{0xFC43, 0x8C00, func(c compressed) instruction { return c.store(0x1023, c.field(5, 5, 1)) }}, // C.SH
+	{0xFC63, 0x9C41, func(c compressed) instruction { return rType(0x02000033, c.a, c.a, c.b) }},  // C.MUL
+	{0xFC63, 0x9C61, compressed.unary},
 	{0xFC63, 0x8C01, func(c compressed) instruction { return rType(0x40000033, c.a, c.a, c.b) }}, // C.SUB
 	{0xFC63, 0x8C21, func(c compressed) instruction { return rType(0x4033, c.a, c.a, c.b) }},     // C.XOR
 	{0xFC63, 0x8C41, func(c compressed) instruction { return rType(0x6033, c.a, c.a, c.b) }},     // C.OR
@@ -68,6 +76,16 @@ func expand(raw instruction) instruction {
 // field 取压缩指令的 [hi:lo] 位，搬到立即数的第 dst 位开始的位置。
 func (c compressed) field(hi, lo, dst int) instruction {
 	return ((c.raw >> lo) & ((1 << (hi - lo + 1)) - 1)) << dst
+}
+func (c compressed) byteOffset() instruction { return c.field(6, 6, 0) | c.field(5, 5, 1) }
+
+func (c compressed) unary() instruction {
+	// Zcb 依次为 zext.b、sext.b、zext.h、sext.h、zext.w 和 not。
+	op := [8]instruction{0x0ff07013, 0x60401013, 0x0800403b, 0x60501013, 0x0800003b, 0xfff04013}[c.raw>>2&7]
+	if op == 0 {
+		return 0
+	}
+	return rType(op, c.a, c.a, 0)
 }
 func iType(op, rd, rs1, imm instruction) instruction { return op | rd<<7 | rs1<<15 | imm<<20 }
 func rType(op, rd, rs1, rs2 instruction) instruction { return op | rd<<7 | rs1<<15 | rs2<<20 }

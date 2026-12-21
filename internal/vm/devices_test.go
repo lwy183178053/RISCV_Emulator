@@ -24,7 +24,7 @@ func TestIdleInput(t *testing.T) {
 	input := make(chan []byte, 2)
 	input <- []byte{'A'}
 	input <- []byte{0x1d} // Ctrl+]
-	checkErr(t, run(m, input, nil, nil))
+	checkErr(t, run(m, input, config{}, nil))
 	if string(m.UART.RX) != "A" || m.CLINT.MTime != 1 {
 		t.Fatal("已有串口输入时，时钟只能前进 WFI 本身占用的一步")
 	}
@@ -33,12 +33,38 @@ func TestIdleInput(t *testing.T) {
 func TestRouterAddress(t *testing.T) {
 	m := machine.New(64, 1, 1)
 	n := network{MAC: "02:aa:bb:cc:dd:ee"}
-	if err := n.attach(m); err != nil || netip.AddrPortFrom(n.RouterIP, n.RouterPort) != defaultRouter {
+	cfg := config{Network: &n}
+	if err := cfg.attachNetwork(m); err != nil || netip.AddrPortFrom(n.RouterIP, n.RouterPort) != defaultRouter {
 		t.Fatal("旧机器未使用默认路由器", err)
 	}
 	n.RouterIP = netip.MustParseAddr("0.0.0.0")
-	if n.attach(m) == nil {
+	if cfg.attachNetwork(m) == nil {
 		t.Fatal("应拒绝非本机回环地址")
+	}
+}
+
+func TestIsolatedNICs(t *testing.T) {
+	m := machine.New(64, 1, 1)
+	const a, b = "02:aa:bb:cc:dd:01", "02:aa:bb:cc:dd:02"
+	for _, macs := range [][]string{{a, "bad"}, {a, a}, {a, b, a, b}, {"01:aa:bb:cc:dd:01"}} {
+		if (config{IsolatedNICs: macs}).attachNetwork(m) == nil {
+			t.Fatalf("应拒绝网卡配置 %v", macs)
+		}
+	}
+	// 配置出错时没有占用首张网卡的 MMIO 窗口。
+	const slot = 0x10009000
+	if _, err := m.Read(slot, 4); err == nil {
+		t.Fatal("网卡配置失败后留下了设备")
+	}
+	cfg := config{IsolatedNICs: []string{a, b}}
+	checkErr(t, cfg.attachNetwork(m))
+	if link, err := m.Read(slot+0x106, 1); err != nil || link != 1 || m.Net != nil {
+		t.Fatal("隔离网卡需要本地链路，无需连接路由器", link, err)
+	}
+	cfg.Network = &network{MAC: "02:aa:bb:cc:dd:03"}
+	checkErr(t, cfg.attachNetwork(m))
+	if m.Net == nil || m.Net.IRQ != 19 {
+		t.Fatal("连接路由器的网卡应排在两张隔离网卡之后")
 	}
 }
 
@@ -60,10 +86,11 @@ func TestCPUConfig(t *testing.T) {
 		{"", 1, true},
 		{`"svade":false,`, 1, false},
 		{`"cores":2,"threads_per_core":2,`, 4, true},
-		{`"cores":16,"threads_per_core":2,`, 32, true},
+		{`"cores":11,"threads_per_core":3,`, 33, true},
+		{`"cores":32,"threads_per_core":2,`, 64, true},
 		{`"cores":0,`, 0, false},
 		{`"threads_per_core":-1,`, 0, false},
-		{`"cores":11,"threads_per_core":3,`, 0, false},
+		{`"cores":13,"threads_per_core":5,`, 0, false},
 	} {
 		data := "{" + tc.fields + `"disks":[{"file":"system.img"}]}`
 		checkErr(t, dir.WriteFile("config.json", []byte(data), 0600))
@@ -77,6 +104,39 @@ func TestCPUConfig(t *testing.T) {
 		checkErr(t, err)
 		if cfg.Cores*cfg.ThreadsPerCore != tc.harts || cfg.Svade != tc.svade {
 			t.Fatalf("配置 %s 得到 %d 核 × %d 线程，Svade=%v", data, cfg.Cores, cfg.ThreadsPerCore, cfg.Svade)
+		}
+	}
+}
+
+func TestOptionalDevices(t *testing.T) {
+	dir := testRoot(t)
+	load := func(fields string) (config, error) {
+		data := `{"disks":[{"file":"system.img"}]` + fields + `}`
+		checkErr(t, dir.WriteFile("config.json", []byte(data), 0600))
+		return loadConfig(dir)
+	}
+	cfg, err := load("")
+	checkErr(t, err)
+	if cfg.JIT || cfg.PCI || cfg.Display != nil || cfg.Sound != nil || cfg.ConsolePorts != 0 {
+		t.Fatal("已有串口机器不应自动增添设备")
+	}
+	cfg, err = load(`,"jit":true,"pci":true,"display":{"touchscreen":true},"sound":{},"console_ports":20,"android_sensors":true`)
+	checkErr(t, err)
+	if !cfg.JIT || !cfg.PCI || cfg.ConsolePorts != 20 || !cfg.AndroidSensors || cfg.Display == nil ||
+		*cfg.Display != (monitor{GPU: "virtio-gpu", Width: 1280, Height: 720, RefreshHz: 30, Touchscreen: true}) ||
+		cfg.Sound == nil || cfg.Sound.Microphone {
+		t.Fatal("配置默认值或可选设备错误")
+	}
+	cfg, err = load(`,"display":{"mode_hz":15,"refresh_hz":12,"renderer":"canvas2d"}`)
+	checkErr(t, err)
+	if cfg.Display.ModeHz != 15 || cfg.Display.RefreshHz != 12 || cfg.Display.Renderer != "canvas2d" {
+		t.Fatal("客机刷新率、浏览器帧率上限和绘制方式应独立配置")
+	}
+	for _, bad := range []string{`"display":{"width":800}`, `"display":{"gpu":"unknown"}`,
+		`"display":{"mode_hz":-1}`, `"display":{"mode_hz":121}`, `"display":{"renderer":"unknown"}`,
+		`"display":{"refresh_hz":121}`, `"console_ports":21`, `"android_sensors":true`, `"sound":{"mic":true}`} {
+		if _, err := load("," + bad); err == nil {
+			t.Fatalf("应拒绝配置 %s", bad)
 		}
 	}
 }
@@ -98,6 +158,9 @@ func TestInstallDisks(t *testing.T) {
 	cfg.Disks = append(cfg.Disks, disk{File: "install.raw", ReadOnly: true})
 	if err := cfg.attach(m, dir, media, nil); err == nil {
 		t.Fatal("同一安装盘不能接入两次")
+	}
+	if m.Net != nil {
+		t.Fatal("挂盘失败后不应留下网卡")
 	}
 	if _, err := dir.Stat("system.img"); !os.IsNotExist(err) {
 		t.Fatal("接入失败后不应留下新建空盘")

@@ -41,10 +41,14 @@ var compressedTable [1 << 16]decoded
 
 func init() {
 	// 先按低 7 位分组，保持原表中各指令的匹配顺序。
-	for _, table := range [][]operation{integerOps, mulOps, atomicOps, systemOps, floatOps} {
+	for _, table := range [][]operation{integerOps, mulOps, atomicOps, systemOps, floatOps, vectorOps, bitOps, extraOps, hypervisorOps} {
 		for _, op := range table {
-			opcode := op.match & 127
-			byOpcode[opcode] = append(byOpcode[opcode], op)
+			// 若掩码同时覆盖 OP 和 OP-32，两个桶都需要这一条。
+			for opcode := range byOpcode {
+				if instruction(opcode)&op.mask == op.match&127 {
+					byOpcode[opcode] = append(byOpcode[opcode], op)
+				}
+			}
 		}
 	}
 	// 压缩指令只有 16 位，展开结果和 PC 无关。初始化一次，所有 hart 共用。

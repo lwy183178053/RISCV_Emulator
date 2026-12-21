@@ -48,7 +48,19 @@ func (s *sharedRAM) group(page uint64) *pageGroup {
 	return &s.groups[groupIndex(page)]
 }
 
-// 版本 0 表示还没有取指副本引用过这一页。持锁或独占 RAM 时才可初始化。
+// DirectPages 只在本轮独占 RAM 时允许本机代码直接访存。
+// 多 hart 还要检查页版本，非零的页可能有取指副本或 LR 保留，写入需交回 Go。
+func (r *RAM) DirectPages() (bool, *atomic.Uint64) {
+	if r.parallel {
+		return false, nil
+	}
+	if r.shared == nil {
+		return true, nil
+	}
+	return true, &r.shared.versions[0]
+}
+
+// 版本 0 表示没有取指副本和 LR 保留引用过这一页。持锁或独占 RAM 时才可初始化。
 func observe(v *atomic.Uint64) uint64 {
 	if n := v.Load(); n != 0 {
 		return n
@@ -120,9 +132,24 @@ func (r *RAM) reservations(offset uint64) *reservations {
 	return &r.shared.group(offset / PageSize).reserved
 }
 
+// Zawrs 只观察保留是否仍有效，不消耗它。
+func (r *RAM) Reserved(hart, addr uint64) bool {
+	offset := addr - r.Base
+	if r.parallel {
+		mu := &r.shared.group(offset / PageSize).mu
+		mu.Lock()
+		defer mu.Unlock()
+	}
+	rs := r.reservations(offset)
+	return rs.active&(1<<hart) != 0 && rs.block[hart] == offset/reservationSize
+}
+
 func (r *RAM) LoadReserved(hart, addr uint64, size int) uint64 {
 	offset := addr - r.Base
 	v, _ := r.Atomic(addr, size, func(uint64) (uint64, bool) {
+		if r.shared != nil {
+			observe(&r.shared.versions[offset/PageSize])
+		}
 		rs := r.reservations(offset)
 		rs.block[hart] = offset / reservationSize
 		rs.active |= 1 << hart

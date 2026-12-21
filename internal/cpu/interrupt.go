@@ -8,9 +8,11 @@ const (
 	mtip         = 1 << 7
 	seip         = 1 << 9
 	meip         = 1 << 11
+	lcofi        = 1 << 13
 
-	sInterrupts = ssip | stip | seip
-	mInterrupts = msip | mtip | meip
+	sInterrupts  = ssip | stip | seip | lcofi
+	mInterrupts  = msip | mtip | meip
+	vsInterrupts = (ssip | stip | seip) << 1
 )
 
 // SetSignals 更新 CLINT 和 PLIC 的中断电平，保留固件写入的 S 级挂起位。
@@ -30,10 +32,11 @@ func (c *CPU) SetSignals(software, timer, externalM, externalS bool) {
 }
 
 func (c *CPU) pending() uint64 {
+	v := c.CSR[mip] | c.CSR[hvip]
 	if c.seip {
-		return c.CSR[mip] | seip
+		v |= seip
 	}
-	return c.CSR[mip]
+	return v
 }
 
 // EnabledInterrupts 返回本地已使能的挂起中断。即使全局中断关闭，也能唤醒 WFI。
@@ -48,14 +51,19 @@ func (c *CPU) interrupt(pending uint64) *Exception {
 	if c.Priv < ModeM || c.CSR[mstatus]&mIE != 0 {
 		ready = pending &^ c.CSR[mideleg]
 	}
-	if ready == 0 && (c.Priv == ModeU || c.Priv == ModeS && c.CSR[mstatus]&sIE != 0) {
-		ready = pending & c.CSR[mideleg]
+	pending &= c.CSR[mideleg]
+	if ready == 0 && (c.Virtual || c.Priv == ModeU || c.Priv == ModeS && c.CSR[mstatus]&sIE != 0) {
+		ready = pending &^ c.CSR[hideleg]
+	}
+	if ready == 0 && c.Virtual && (c.Priv == ModeU || c.CSR[vsstatus]&sIE != 0) {
+		ready = pending & c.CSR[hideleg]
 	}
 	for _, irq := range []struct {
 		code uint64
 		name string
 	}{
 		{11, "MEI"}, {3, "MSI"}, {7, "MTI"}, {9, "SEI"}, {1, "SSI"}, {5, "STI"},
+		{10, "VSEI"}, {2, "VSSI"}, {6, "VSTI"}, {13, "LCOFI"},
 	} {
 		if ready&(1<<irq.code) != 0 {
 			return &Exception{Code: interruptBit | irq.code, Reason: irq.name}

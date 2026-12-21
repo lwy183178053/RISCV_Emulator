@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
+	"github.com/lwy183178053/RISCV_Emulator/internal/virtio"
 )
 
 const (
@@ -22,11 +23,33 @@ type config struct {
 	Cores          int      `json:"cores"`
 	ThreadsPerCore int      `json:"threads_per_core"`
 	Svade          bool     `json:"svade"`
+	JIT            bool     `json:"jit"`
+	PCI            bool     `json:"pci,omitempty"`
+	ConsolePorts   int      `json:"console_ports,omitempty"`
+	AndroidSensors bool     `json:"android_sensors,omitempty"`
 	MemoryMiB      int      `json:"memory_mib"`
 	OpenSBI        string   `json:"opensbi"`
 	UBoot          string   `json:"uboot"`
 	Network        *network `json:"network,omitempty"`
+	IsolatedNICs   []string `json:"isolated_nics,omitempty"`
+	Display        *monitor `json:"display,omitempty"`
+	Sound          *audio   `json:"sound,omitempty"`
 	Disks          []disk   `json:"disks"`
+}
+
+// 不设置 display 或 sound 时，主板不接入相应的设备。
+type monitor struct {
+	GPU         string `json:"gpu"`
+	Renderer    string `json:"renderer,omitempty"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	ModeHz      int    `json:"mode_hz,omitempty"`
+	RefreshHz   int    `json:"refresh_hz"`
+	Touchscreen bool   `json:"touchscreen,omitempty"`
+}
+
+type audio struct {
+	Microphone bool `json:"microphone"`
 }
 
 type disk struct {
@@ -72,6 +95,35 @@ func loadConfig(dir *os.Root) (config, error) {
 	}
 	if cfg.MemoryMiB < 64 || cfg.MemoryMiB > 65536 {
 		return cfg, fmt.Errorf("memory_mib 应在 64 到 65536 之间")
+	}
+	if cfg.ConsolePorts < 0 || cfg.ConsolePorts > virtio.MaxConsolePorts {
+		return cfg, fmt.Errorf("console_ports 应在 0 到 %d 之间", virtio.MaxConsolePorts)
+	}
+	if cfg.AndroidSensors && cfg.ConsolePorts < 20 {
+		return cfg, fmt.Errorf("android_sensors 使用 hvc18 和 hvc19，需要设置 console_ports 为 20")
+	}
+	if d := cfg.Display; d != nil {
+		if d.GPU == "" {
+			d.GPU = "virtio-gpu"
+		}
+		if d.Width == 0 && d.Height == 0 {
+			d.Width, d.Height = 1280, 720
+		}
+		if d.RefreshHz == 0 {
+			d.RefreshHz = 30
+		}
+		if d.GPU != "virtio-gpu" {
+			return cfg, fmt.Errorf("display.gpu 目前支持 virtio-gpu")
+		}
+		if d.Renderer != "" && d.Renderer != "webgl2" && d.Renderer != "canvas2d" {
+			return cfg, fmt.Errorf("display.renderer 应为 webgl2 或 canvas2d")
+		}
+		if d.Width < 320 || d.Width > 4096 || d.Height < 200 || d.Height > 4096 || d.RefreshHz < 1 || d.RefreshHz > 120 {
+			return cfg, fmt.Errorf("display 分辨率范围为 320×200 到 4096×4096，refresh_hz 为 1 到 120")
+		}
+		if d.ModeHz < 0 || d.ModeHz > 120 {
+			return cfg, fmt.Errorf("display.mode_hz 为 1 到 120，0 表示默认 60 Hz")
+		}
 	}
 	if len(cfg.Disks) == 0 || cfg.Disks[0].ReadOnly {
 		return cfg, fmt.Errorf("disks 第一项必须是可写系统盘")

@@ -27,6 +27,90 @@ func testQueue(t *testing.T, ram *memory.RAM, base uint64, size uint32, chain ..
 	return queue{size: size, ready: true, desc: base, avail: avail, used: avail + 16}
 }
 
+func TestConsolePorts(t *testing.T) {
+	ram := memory.New(0, 4096, true)
+	d := NewConsole(2, false)
+	d.EnablePCI(0x40000000)
+	if le.Uint16(d.pci[10:]) != 0x0780 || len(d.regs.queues) != 6 {
+		t.Fatal("Linux 需要可识别的 PCI 通信控制器和每个端口的独立队列")
+	}
+	d.pci[4] |= 4
+	d.regs.status = driverOK
+	d.regs.queues[3] = testQueue(t, &ram, 0, 1, descriptor{256, 8, 0, 0})
+	le.PutUint16(ram.Data[262:], 1) // DEVICE_READY
+	if err := d.notify(&ram, 3); err != nil {
+		t.Fatal(err)
+	}
+	// 驱动延迟提供控制接收区时，事件仍须保留，按端口顺序送达。
+	for port := range 2 {
+		d.regs.queues[2] = testQueue(t, &ram, 64, 1, descriptor{512, 8, 2, 0})
+		if err := d.notify(&ram, 2); err != nil || le.Uint64(ram.Data[512:]) != 1<<48|1<<32|uint64(port) {
+			t.Fatal("控制队列丢失端口", port, err)
+		}
+	}
+}
+
+func TestAndroidSensors(t *testing.T) {
+	ram := memory.New(0, 8192, true)
+	d := NewConsole(20, true)
+	d.regs.status = driverOK
+	// 通过 hvc18 的发送队列注入真实控制包，分别从 hvc18、hvc19 读出应答。
+	packet := func(text string) []byte {
+		return append(le.AppendUint32(make([]byte, 4), uint32(len(text))), text...)
+	}
+	send := func(raw []byte) {
+		t.Helper()
+		copy(ram.Data[1024:], raw)
+		d.regs.queues[39] = testQueue(t, &ram, 0, 1, descriptor{1024, uint32(len(raw)), 0, 0})
+		if err := d.notify(&ram, 39); err != nil {
+			t.Fatal(err)
+		}
+	}
+	receive := func(index, size uint32, want string) {
+		t.Helper()
+		q := testQueue(t, &ram, 128+uint64(index-38)*64, 1, descriptor{768, size, 2, 0})
+		d.regs.queues[index] = q
+		d.regs.interrupt = 0
+		if err := d.notify(&ram, index); err != nil {
+			t.Fatal(err)
+		}
+		if d.Interrupt() != (want != "") || (d.regs.queues[index].next == 1) != (want != "") {
+			t.Fatalf("队列 %d 的中断或已用环错误", index)
+		}
+		if want != "" {
+			n := le.Uint32(ram.Data[q.used+8:])
+			if n != uint32(len(want)) || string(ram.Data[768:768+n]) != want {
+				t.Fatalf("队列 %d 响应长度或内容错误", index)
+			}
+		}
+	}
+	list := packet("list-sensors")
+	send(list[:5])
+	send(list[5:10])
+	send(list[10:])
+	receive(38, 3, "\x02\x00\x00")
+	receive(38, 64, "\x80\x02\x00\x00\x001\n")
+	cmds := append(packet("time:1234"), packet("set-delay:20")...)
+	send(append(cmds, packet("set:acceleration:1")...))
+	receive(40, 64, "\x02\x00\x00\x80\x19\x00\x00\x00acceleration:0:9.80665:0\n")
+	send(packet("set:acceleration:0"))
+	receive(40, 64, "")
+	send([]byte{0, 0, 0, 0, 255, 255, 255, 255})
+	send(list)
+	d.setStatus(0)
+	d.regs.status = driverOK
+	receive(38, 64, "")
+	// 客机先挂好接收缓冲时，发送请求应直接完成已挂起的读取。
+	send(list)
+	if d.regs.queues[38].next != 1 || string(ram.Data[776:778]) != "1\n" {
+		t.Fatal("设备重置后未投递传感器列表")
+	}
+	d = NewConsole(20, false)
+	d.regs.status = driverOK
+	send(list)
+	receive(38, 64, "")
+}
+
 func TestBlock(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "disk.img")
 	if err := os.WriteFile(path, make([]byte, 2*sectorSize), 0600); err != nil {

@@ -286,6 +286,36 @@ func TestIllegalAccess(t *testing.T) {
 	}
 }
 
+func TestPerformanceCounters(t *testing.T) {
+	c, r := setup()
+	c.writeCSR(eventBase+3, 2|1<<62) // 只统计非 M 模式退休的指令
+	c.writeCSR(eventBase+4, 1)
+	c.X[1] = ^uint64(0)
+	runWord(t, c, 0xb0409073) // csrw mhpmcounter4, x1
+	if c.CSR[hpmBase+4] != c.X[1] || c.CSR[mip]&lcofi != 0 {
+		t.Fatal("显式写入计数器不应同时自增")
+	}
+	c.writeCSR(mstatus, 1<<11)
+	c.writeCSR(mepc, r.Base+32)
+	runWord(t, c, 0x30200073) // mret
+	if c.CSR[hpmBase+3] != 0 || c.CSR[hpmBase+4] != 0 || c.CSR[mip]&lcofi == 0 {
+		t.Fatal("MRET 过滤或计数溢出错误")
+	}
+	if v, _ := c.readCSR(scountovf); v != 0 {
+		t.Fatal("S 模式读到了未授权计数器的溢出状态")
+	}
+	c.writeCSR(mcounteren, 1<<4)
+	if v, _ := c.readCSR(scountovf); v != 1<<4 {
+		t.Fatal("缺少溢出状态")
+	}
+	c.writeCSR(mip, 0)
+	c.writeCSR(hpmBase+4, ^uint64(0))
+	runWord(t, c, 0x13)
+	if c.CSR[hpmBase+3] != 1 || c.CSR[mip]&lcofi != 0 {
+		t.Fatal("S 模式计数错误，或 OF 未清除就重复触发中断")
+	}
+}
+
 func TestCounterWrites(t *testing.T) {
 	c, r := setup()
 	c.X[1] = 42
@@ -299,6 +329,14 @@ func TestCounterWrites(t *testing.T) {
 	runWord(t, c, 0x73)
 	if c.CSR[mcycle] != 42 || c.CSR[minstret] != 44 {
 		t.Fatal("周期计数已暂停，陷阱入口仍应遵守 mcountinhibit")
+	}
+	// 同一批内的 CSR 读取要看到前两条 ADDI，不能把读取自身也算进去。
+	r.Write(c.PC, 8, 0x0010809300108093)
+	r.Write(c.PC+8, 4, 0xc02021f3)
+	var steps uint64
+	_, err := c.RunUntil(&steps, 3, new(atomic.Uint64), 0)
+	if err != nil || c.X[3] != 46 || c.CSR[minstret] != 47 || c.CSR[mcycle] != 42 {
+		t.Fatalf("连续执行后计数错误，instret=%d/%d cycle=%d err=%v", c.X[3], c.CSR[minstret], c.CSR[mcycle], err)
 	}
 }
 

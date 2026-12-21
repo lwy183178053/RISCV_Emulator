@@ -11,11 +11,12 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lwy183178053/RISCV_Emulator/internal/display"
 	"github.com/lwy183178053/RISCV_Emulator/internal/machine"
 )
 
-// Boot 只预装固件和引导程序。U-Boot 查找 EFI，GRUB 从磁盘读取内核和 initrd。
-func Boot(path, media string, unattended bool) error {
+// Boot 只预装固件和引导程序。U-Boot 从虚拟盘查找 EFI 或 extlinux。
+func Boot(path, media string, unattended bool, jit *bool) error {
 	var auto *autoInstall
 	if unattended {
 		auto = &autoInstall{}
@@ -50,6 +51,9 @@ func Boot(path, media string, unattended bool) error {
 	if err != nil {
 		return err
 	}
+	if jit != nil {
+		cfg.JIT = *jit
+	}
 	// 手动安装要同时接入所有配置盘。自动安装只接入系统盘和两块只读介质。
 	disks := len(cfg.Disks)
 	if media != "" && auto == nil {
@@ -76,6 +80,27 @@ func Boot(path, media string, unattended bool) error {
 		m := machine.New(cfg.MemoryMiB<<20, cfg.Cores, cfg.ThreadsPerCore)
 		m.Model = cfg.Model
 		m.HardwareAD = !cfg.Svade
+		if cfg.PCI {
+			m.EnablePCI()
+			m.AttachRNG()
+		}
+		if d := cfg.Display; d != nil {
+			m.AttachDisplay(d.Width, d.Height, d.ModeHz, d.Touchscreen)
+		}
+		if cfg.Sound != nil {
+			m.AttachSound(cfg.Sound.Microphone)
+		}
+		if cfg.ConsolePorts > 0 {
+			m.AttachConsole(cfg.ConsolePorts, cfg.AndroidSensors)
+		}
+		if cfg.JIT {
+			for id := range m.Harts {
+				if err := m.Harts[id].EnableJIT(); err != nil {
+					m.Close()
+					return fmt.Errorf("开启 JIT 失败，使用 -jit=false 可改用解释器。%w", err)
+				}
+			}
+		}
 		err = cfg.attach(m, dir, media, auto)
 		if err == nil {
 			err = m.Boot(sbi, uboot)
@@ -86,7 +111,7 @@ func Boot(path, media string, unattended bool) error {
 			}
 		}
 		if err == nil {
-			err = run(m, input, cfg.Network, auto)
+			err = run(m, input, cfg, auto)
 		}
 		m.Close()
 		if auto != nil && auto.seed != "" {
@@ -108,7 +133,17 @@ func Boot(path, media string, unattended bool) error {
 	}
 }
 
-func run(m *machine.Machine, input <-chan []byte, network *network, auto *autoInstall) error {
+func run(m *machine.Machine, input <-chan []byte, cfg config, auto *autoInstall) error {
+	var d monitor
+	if cfg.Display != nil {
+		d = *cfg.Display
+	}
+	screen, err := display.Open(m, d.RefreshHz, d.Renderer)
+	if err != nil {
+		return err
+	}
+	defer screen.Close()
+	network := cfg.Network
 	var events chan netEvent
 	// 默认安装离线完成，重启后再连接路由器，避免安装过程依赖外网。
 	if auto != nil {
@@ -129,6 +164,10 @@ func run(m *machine.Machine, input <-chan []byte, network *network, auto *autoIn
 		// 分批同步各 hart，减少 goroutine 唤醒。批内仍按定时器和设备变化采样中断。
 		idleTicks, err := m.Run(machine.DefaultQuantum)
 		if err != nil {
+			return err
+		}
+		// 独占设备与内存的轮次间隙才提交键鼠、帧和音频。
+		if err := screen.Poll(); err != nil {
 			return err
 		}
 		if len(m.UART.TX) != 0 {

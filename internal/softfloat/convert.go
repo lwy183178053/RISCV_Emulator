@@ -1,5 +1,70 @@
 package softfloat
 
+import "math"
+
+// FLI 的 32 个立即数。索引 1、30、31 的位模式由目标格式决定。
+var immediates = [32]float64{
+	-1, 0, 0x1p-16, 0x1p-15, 0x1p-8, 0x1p-7, 0.0625, 0.125,
+	0.25, 0.3125, 0.375, 0.4375, 0.5, 0.625, 0.75, 0.875,
+	1, 1.25, 1.5, 1.75, 2, 2.5, 3, 4,
+	8, 16, 128, 256, 32768, 65536,
+}
+
+func (f Format) Immediate(index uint32) uint64 {
+	switch index {
+	case 1:
+		return 1 << f.fraction
+	case 30:
+		return f.inf
+	case 31:
+		return f.NaN
+	}
+	bits := math.Float64bits(immediates[index])
+	if f == Double {
+		return bits
+	}
+	value, _ := f.Convert(Double, bits, RNE)
+	return value
+}
+
+// FROUND 和 FROUNDNX 都要保留零的符号，只有后者报告不精确。
+func (f Format) RoundIntegral(a uint64, mode Mode, exact bool) (uint64, uint64) {
+	if f.isNaN(a) {
+		return f.NaN, f.nanFlags(a)
+	}
+	// 指数不小于尾数位数时已没有小数位，也包含无穷大。
+	if f.zero(a) || f.unpack(a).exp >= f.fraction {
+		return a, 0
+	}
+	q, flags := f.ToInt(a, 64, false, mode)
+	value, _ := f.FromInt(q, 64, false, mode)
+	if !exact {
+		flags = 0
+	}
+	return value | (a & f.Sign), flags
+}
+
+// FCVTMOD.W.D 的标志与向零舍入的 FCVT.W.D 相同，溢出时保留低 32 位。
+func (f Format) ModWord(a uint64) (uint64, uint64) {
+	if f.isNaN(a) || f.isInf(a) {
+		return 0, NV
+	}
+	value, flags := f.ToInt(a, 32, false, RTZ)
+	if flags&NV == 0 {
+		return value, flags
+	}
+	x := f.unpack(a)
+	if x.exp <= 63 {
+		value = x.hi >> (63 - x.exp)
+	} else {
+		value = x.hi << (x.exp - 63)
+	}
+	if x.sign != 0 {
+		value = -value
+	}
+	return value, flags
+}
+
 func (f Format) Convert(src Format, a uint64, mode Mode) (uint64, uint64) {
 	if src.isNaN(a) {
 		return f.NaN, src.nanFlags(a)
@@ -15,11 +80,12 @@ func (f Format) Convert(src Format, a uint64, mode Mode) (uint64, uint64) {
 }
 
 func (f Format) FromInt(a uint64, width int, unsigned bool, mode Mode) (uint64, uint64) {
-	if width == 32 {
+	if width < 64 {
+		a <<= 64 - width
 		if unsigned {
-			a = uint64(uint32(a))
+			a >>= 64 - width
 		} else {
-			a = uint64(int32(a))
+			a = uint64(int64(a) >> (64 - width))
 		}
 	}
 	x := finite{hi: a, exp: 63}

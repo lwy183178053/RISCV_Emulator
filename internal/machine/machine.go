@@ -1,4 +1,4 @@
-// Package machine 定义一台 RV64GC 虚拟计算机的硬件状态。
+// Package machine 将多个 RV64 硬件线程、内存和外设连接为一台计算机。
 package machine
 
 import (
@@ -24,7 +24,7 @@ type Hart struct {
 
 const (
 	DefaultModel = "MyRV64"
-	MaxHarts     = 32 // 64 个 hart 时，这套 OpenSBI 的保护区会覆盖 U-Boot 的初始栈。
+	MaxHarts     = 64 // RAM 的 LR/SC 保留位图每个 hart 占一位。
 )
 
 type Machine struct {
@@ -34,6 +34,10 @@ type Machine struct {
 	HardwareAD     bool
 	Disks          []*virtio.Block
 	Net            *virtio.Net
+	GPU            *virtio.GPU
+	Keyboard       *virtio.Input
+	Pointer        *virtio.Input
+	Sound          *virtio.Sound
 	Bus
 	round   sync.WaitGroup
 	workers sync.WaitGroup
@@ -95,9 +99,47 @@ func (m *Machine) CloseDisks() {
 	m.Disks = nil
 }
 
-func (m *Machine) AttachNet(mac [6]byte) {
-	m.Net = virtio.NewNet(mac)
-	m.attach(MaxDisks, &m.Net.Device)
+// 隔离网卡先枚举。Cuttlefish 会重命名 eth0，随后使用 eth1。
+func (m *Machine) AttachNet(index int, mac [6]byte, isolated bool) {
+	slots := [MaxNICs]int{netSlot, extraNetSlot, extraNetSlot + 1}
+	n := virtio.NewNet(mac)
+	if isolated {
+		n.Isolate()
+	} else {
+		m.Net = n
+	}
+	m.attach(slots[index], &n.Device)
+}
+
+func (m *Machine) AttachDisplay(width, height, hz int, touchscreen bool) {
+	dpi := 96
+	if touchscreen {
+		m.Pointer = virtio.NewTouchscreen()
+		dpi = 160
+		if width >= 480 {
+			dpi = 240
+		}
+	} else {
+		m.Pointer = virtio.NewPointer()
+	}
+	m.GPU = virtio.NewGPU(width, height, hz, dpi)
+	m.Keyboard = virtio.NewKeyboard()
+	m.attach(gpuSlot, &m.GPU.Device)
+	m.attach(keyboardSlot, &m.Keyboard.Device)
+	m.attach(pointerSlot, &m.Pointer.Device)
+}
+
+func (m *Machine) AttachSound(microphone bool) {
+	m.Sound = virtio.NewSound(microphone)
+	m.attach(soundSlot, &m.Sound.Device)
+}
+
+func (m *Machine) AttachConsole(ports int, androidSensors bool) {
+	m.attach(consoleSlot, virtio.NewConsole(ports, androidSensors))
+}
+
+func (m *Machine) AttachRNG() {
+	m.attach(rngSlot, virtio.NewRNG())
 }
 
 // 先汇总外设中断，CPU 在执行下一条指令前决定是否进入中断处理程序。
@@ -119,4 +161,5 @@ func (m *Machine) signals(id int) {
 		externalS = m.PLIC.notify(&m.PLIC.Contexts[2*id+1])
 	}
 	m.Harts[id].SetSignals(m.CLINT.MSIP[id], m.CLINT.MTime >= m.CLINT.MTimeCmp[id], externalM, externalS)
+	m.Harts[id].SetSupervisorTime(m.CLINT.MTime)
 }

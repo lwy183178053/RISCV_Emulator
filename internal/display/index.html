@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>MyRV64 控制台</title>
+  <link rel="stylesheet" href="console.css">
+  <script src="console.js" defer></script>
+</head>
+<body>
+  <header>
+    <div class="device">
+      <svg class="chip" viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="5" y="5" width="14" height="14" rx="2"/><path d="M9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3M9 9h6v6H9z"/>
+      </svg>
+      <h1 id="model">MyRV64</h1>
+      <span id="status" role="status">连接中</span>
+    </div>
+    <nav aria-label="模拟器控制">
+      <button id="speaker" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9v6h4l6 5V4L7 9zM16 8q4 4 0 8m3-11q7 7 0 14"/></svg>
+        <span>声音</span>
+      </button>
+      <button id="mic" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4"/></svg>
+        <span>麦克风</span>
+      </button>
+      <select id="scale" aria-label="画面缩放" hidden>
+        <option value="0">适应窗口</option>
+        <option value="1">100%</option>
+        <option value="1.5">150%</option>
+        <option value="2">200%</option>
+      </select>
+      <button id="full" aria-label="全屏显示" title="全屏显示" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6M9 21H3v-6m18 0v6h-6"/></svg>
+      </button>
+    </nav>
+  </header>
+  <main id="screen">
+    <canvas id="video" tabindex="0" aria-label="虚拟机画面，单击后使用键盘和鼠标" hidden></canvas>
+    <div id="waiting">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M12 17v4m-4 0h8"/></svg>
+      <p id="message">正在连接本机控制台</p>
+      <button id="retry" hidden>重新连接</button>
+    </div>
+  </main>
+  <footer>
+    <span id="info"></span>
+    <span id="hint" hidden><span id="gesture">点击画面操作</span>，按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>G</kbd> 释放键盘</span>
+    <span id="notice" role="alert"></span>
+  </footer>
+</body>
+</html>
